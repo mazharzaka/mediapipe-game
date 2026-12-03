@@ -4,8 +4,8 @@ import XLSX from 'xlsx';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { spawn } from 'child_process';
 import crypto from 'crypto';
+import { buildToolResult, openWithWindowsShell } from '../utils/windowsShell.js';
 
 /**
  * Resolve a file/folder path: if relative, resolve against user's Desktop directory.
@@ -18,18 +18,65 @@ function resolveDesktopOrPath(targetPath) {
 }
 
 /**
+ * Compute simple Levenshtein edit distance for filename similarity matching.
+ */
+function editDistance(a, b) {
+  const s = a.toLowerCase();
+  const t = b.toLowerCase();
+  const dp = Array.from({ length: s.length + 1 }, () => new Array(t.length + 1).fill(0));
+  for (let i = 0; i <= s.length; i++) dp[i][0] = i;
+  for (let j = 0; j <= t.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= s.length; i++) {
+    for (let j = 1; j <= t.length; j++) {
+      const cost = s[i - 1] === t[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[s.length][t.length];
+}
+
+/**
+ * Find up to `limit` closest matching filenames in a directory (falling back to Desktop).
+ */
+function findClosestFiles(targetName, preferredDir, limit = 3) {
+  const desktopDir = path.join(os.homedir(), 'Desktop');
+  const searchDir = fs.existsSync(preferredDir) ? preferredDir : desktopDir;
+  if (!fs.existsSync(searchDir)) return [];
+
+  try {
+    const entries = fs.readdirSync(searchDir);
+    if (!entries.length) return [];
+
+    const needle = String(targetName || '').toLowerCase();
+    return entries
+      .map((name) => {
+        const lower = name.toLowerCase();
+        const containsBonus = lower.includes(needle) || needle.includes(lower) ? -100 : 0;
+        return { name, score: editDistance(needle, lower) + containsBonus };
+      })
+      .sort((a, b) => a.score - b.score)
+      .slice(0, limit)
+      .map((item) => item.name);
+  } catch {
+    return [];
+  }
+}
+
+/**
  * AI Tool: Read, create, or update a specific cell in an Excel (.xlsx) workbook
  */
 export const updateExcelCell = tool({
   description:
-    'قراءة أو إنشاء أو تعديل خلية معينة في ملف إكسيل (.xlsx) على سطح المكتب (Desktop) أو مسار محدد (مثل تعديل خلية A1 إلى 500 في Book1.xlsx) مع إمكانية فتح الملف.',
+    'قراءة أو إنشاء أو تعديل خلية معينة في ملف إكسيل (.xlsx) على سطح المكتب (Desktop) أو مسار محدد (مثل Book1.xlsx) مع إمكانية فتح الملف بعد الحفظ. أمثلة: "اكتب 500 في خلية A1 في Book1.xlsx" (fileName: "Book1.xlsx", cell: "A1", value: 500).',
   inputSchema: z.object({
     fileName: z
       .string()
+      .min(1)
       .describe('اسم ملف الإكسيل (مثل Book1.xlsx أو _test_stage6.xlsx) أو مساره الكامل'),
     cell: z
       .string()
-      .describe('عنوان الخلية المطلوب تعديلها (مثل A1 أو B3)'),
+      .regex(/^[A-Z]{1,3}[1-9]\d{0,5}$/i, 'عنوان الخلية غير صالح، يجب أن يكون مثل A1 أو B3')
+      .describe('عنوان الخلية المطلوب تعديلها بصيغة صحيحة (مثل A1 أو B3 أو AA10)'),
     value: z
       .union([z.string(), z.number()])
       .describe('القيمة المراد كتابتها في الخلية (رقم أو نص مثل 500)'),
@@ -73,124 +120,229 @@ export const updateExcelCell = tool({
         fileCreated = true;
       }
 
-      let targetSheetName = sheetName?.trim() || wb.SheetNames[0] || 'Sheet1';
+      const targetSheetName = sheetName?.trim() || wb.SheetNames[0] || 'Sheet1';
       let ws = wb.Sheets[targetSheetName];
       if (!ws) {
         ws = XLSX.utils.aoa_to_sheet([[]]);
         XLSX.utils.book_append_sheet(wb, ws, targetSheetName);
       }
 
-      // Write value into the specified cell
       XLSX.utils.sheet_add_aoa(ws, [[parsedValue]], { origin: cellRef });
-
       XLSX.writeFile(wb, resolvedPath);
 
-      if (openAfterSave) {
-        try {
-          const child = spawn('cmd.exe', ['/c', 'start', '', resolvedPath], {
-            detached: true,
-            shell: false,
-            stdio: 'ignore',
-          });
-          child.unref();
-        } catch (_) {}
+      const existsAfterWrite = fs.existsSync(resolvedPath);
+
+      if (openAfterSave && existsAfterWrite) {
+        await openWithWindowsShell(resolvedPath);
       }
 
-      return {
-        success: true,
+      return buildToolResult({
+        success: existsAfterWrite,
+        verified: existsAfterWrite,
+        state: existsAfterWrite ? 'completed' : 'failed',
         fileCreated,
         filePath: resolvedPath,
         sheet: targetSheetName,
         cell: cellRef,
         value: parsedValue,
-        message: `✓ تم ${fileCreated ? 'إنشاء وحفظ' : 'تحديث'} خلية ${cellRef} بقيمة (${parsedValue}) في الملف "${path.basename(resolvedPath)}" بنجاح.`,
-      };
+        message: `تم ${fileCreated ? 'إنشاء وحفظ' : 'تحديث'} خلية ${cellRef} بقيمة (${parsedValue}) في الملف "${path.basename(resolvedPath)}" بنجاح.`,
+      });
     } catch (err) {
-      return {
+      if (err?.code === 'EBUSY') {
+        return buildToolResult({
+          success: false,
+          verified: false,
+          state: 'locked',
+          error: {
+            code: 'FILE_LOCKED',
+            reason: `الملف "${path.basename(fileName || 'Book1.xlsx')}" مفتوح ومقفول حالياً في برنامج آخر.`,
+            recoveryHint: 'يرجى إغلاق الملف من برنامج Excel أولاً ثم إعادة المحاولة.',
+          },
+          message: 'الملف مقفول حالياً، اقفله من Excel الأول وجرب تاني.',
+        });
+      }
+
+      return buildToolResult({
         success: false,
-        error: err.message,
+        verified: false,
+        state: 'failed',
+        error: {
+          code: err?.code || 'EXCEL_WRITE_ERROR',
+          reason: err.message,
+          recoveryHint: 'تأكد من صحة اسم الملف وعنوان الخلية.',
+        },
         message: `فشل تعديل ملف الإكسيل: ${err.message}`,
-      };
+      });
     }
   },
 });
 
 /**
- * AI Tool: File & Desktop Operations with Human-in-the-Loop protection for deletion
+ * AI Tool: File & Desktop Operations with discriminatedUnion Poka-Yoke schema & HITL protection
  */
 export const fileOperation = tool({
   description:
-    'التعامل مع الملفات والمجلدات على سطح المكتب (open لفتح ملف/مجلد، list_desktop لعرض ملفات الديسكتوب، create_folder لإنشاء مجلد، delete لحذف ملف مع طلب تأكيد المستخدم أولاً).',
-  inputSchema: z.object({
-    action: z
-      .enum(['open', 'list_desktop', 'create_folder', 'delete'])
-      .describe('نوع العملية على الملفات'),
-    target: z
-      .string()
-      .optional()
-      .describe('اسم الملف أو المجلد على الديسكتوب أو مساره الكامل'),
-  }),
+    'التعامل مع الملفات والمجلدات على سطح المكتب: list_desktop لعرض ملفات الديسكتوب (بدون target)، open لفتح ملف أو مجلد (يتطلب target)، create_folder لإنشاء مجلد (يتطلب target)، delete لحذف ملف أو مجلد (يتطلب target وموافقة المستخدم).',
+  inputSchema: z.discriminatedUnion('action', [
+    z.strictObject({
+      action: z.literal('list_desktop').describe('عرض الملفات والمجلدات الموجودة على سطح المكتب'),
+    }),
+    z.strictObject({
+      action: z.literal('open').describe('فتح ملف أو مجلد موجود'),
+      target: z.string().min(1).describe('اسم الملف أو المجلد على الديسكتوب أو مساره الكامل'),
+    }),
+    z.strictObject({
+      action: z.literal('create_folder').describe('إنشاء مجلد جديد'),
+      target: z.string().min(1).describe('اسم المجلد المراد إنشاؤه على الديسكتوب أو مساره الكامل'),
+    }),
+    z.strictObject({
+      action: z.literal('delete').describe('حذف ملف أو مجلد (يتطلب تأكيد المستخدم)'),
+      target: z.string().min(1).describe('اسم الملف أو المجلد المراد حذفه على الديسكتوب أو مساره الكامل'),
+    }),
+  ]),
   execute: async ({ action, target }, { serverConfirmed = false } = {}) => {
     const desktopDir = path.join(os.homedir(), 'Desktop');
 
     if (action === 'list_desktop') {
       try {
         const entries = fs.readdirSync(desktopDir);
-        return {
+        return buildToolResult({
           success: true,
+          verified: true,
+          state: 'completed',
+          action: 'list_desktop',
           directory: desktopDir,
           count: entries.length,
           files: entries.slice(0, 50),
           message: `يوجد ${entries.length} عنصر على سطح المكتب.`,
-        };
+        });
       } catch (err) {
-        return { success: false, error: err.message };
+        return buildToolResult({
+          success: false,
+          verified: false,
+          state: 'failed',
+          error: {
+            code: 'LIST_DESKTOP_FAILED',
+            reason: err.message,
+            recoveryHint: 'تأكد من وجود مجلد سطح المكتب وإمكانية قراءته.',
+          },
+          message: `تعذر قراءة سطح المكتب: ${err.message}`,
+        });
       }
     }
 
     if (!target || !target.trim()) {
-      return { success: false, error: 'يجب تحديد اسم الملف أو المجلد المستهدف (target).' };
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'invalid_input',
+        error: {
+          code: 'MISSING_TARGET',
+          reason: 'يجب تحديد اسم الملف أو المجلد المستهدف (target).',
+          recoveryHint: 'مرّر اسم الملف أو مساره الكامل في الحقل target.',
+        },
+        message: 'يجب تحديد اسم الملف أو المجلد المستهدف.',
+      });
     }
 
     const resolvedPath = resolveDesktopOrPath(target);
 
     if (action === 'open') {
       if (!fs.existsSync(resolvedPath)) {
-        return {
+        const closest = findClosestFiles(path.basename(resolvedPath), path.dirname(resolvedPath), 3);
+        const hint = closest.length > 0
+          ? `أقرب ملفات مشابهة: ${closest.join('، ')}`
+          : 'تأكد من اسم الملف أو اعرض محتويات الديسكتوب عبر list_desktop.';
+
+        return buildToolResult({
           success: false,
-          path: resolvedPath,
-          message: `الملف أو المجلد غير موجود: ${resolvedPath}`,
-        };
-      }
-      try {
-        const child = spawn('cmd.exe', ['/c', 'start', '', resolvedPath], {
-          detached: true,
-          shell: false,
-          stdio: 'ignore',
-        });
-        child.unref();
-        return {
-          success: true,
+          verified: false,
+          state: 'not_found',
           action: 'open',
           path: resolvedPath,
-          message: `✓ تم فتح "${path.basename(resolvedPath)}" بنجاح.`,
-        };
-      } catch (err) {
-        return { success: false, error: err.message };
+          similarFiles: closest,
+          error: {
+            code: 'FILE_NOT_FOUND',
+            reason: `الملف أو المجلد غير موجود: ${resolvedPath}`,
+            recoveryHint: hint,
+          },
+          message: `الملف غير موجود. ${hint}`,
+        });
       }
+
+      // Check for EBUSY file lock before opening regular files
+      try {
+        const stat = fs.statSync(resolvedPath);
+        if (stat.isFile()) {
+          const fd = fs.openSync(resolvedPath, 'r+');
+          fs.closeSync(fd);
+        }
+      } catch (lockErr) {
+        if (lockErr?.code === 'EBUSY') {
+          return buildToolResult({
+            success: false,
+            verified: false,
+            state: 'locked',
+            action: 'open',
+            path: resolvedPath,
+            error: {
+              code: 'FILE_LOCKED',
+              reason: `الملف "${path.basename(resolvedPath)}" مقفول حالياً من برنامج آخر.`,
+              recoveryHint: 'يرجى إغلاق الملف من برنامج Excel أولاً ثم إعادة المحاولة.',
+            },
+            message: 'الملف مقفول حالياً، اقفله من Excel الأول وجرب تاني.',
+          });
+        }
+      }
+
+      const shellRes = await openWithWindowsShell(resolvedPath);
+      if (!shellRes.success) {
+        return buildToolResult({
+          success: false,
+          verified: false,
+          state: 'failed',
+          action: 'open',
+          path: resolvedPath,
+          error: shellRes.error,
+          message: `فشل فتح الملف: ${shellRes.error?.reason || 'خطأ غير معروف'}`,
+        });
+      }
+
+      return buildToolResult({
+        success: true,
+        verified: true,
+        state: 'opened',
+        action: 'open',
+        path: resolvedPath,
+        method: shellRes.method,
+        message: `تم فتح "${path.basename(resolvedPath)}" بنجاح.`,
+      });
     }
 
     if (action === 'create_folder') {
       try {
         fs.mkdirSync(resolvedPath, { recursive: true });
-        return {
-          success: true,
+        const verified = fs.existsSync(resolvedPath);
+        return buildToolResult({
+          success: verified,
+          verified,
+          state: verified ? 'created' : 'failed',
           action: 'create_folder',
           path: resolvedPath,
-          message: `✓ تم إنشاء المجلد "${path.basename(resolvedPath)}" بنجاح.`,
-        };
+          message: `تم إنشاء المجلد "${path.basename(resolvedPath)}" بنجاح.`,
+        });
       } catch (err) {
-        return { success: false, error: err.message };
+        return buildToolResult({
+          success: false,
+          verified: false,
+          state: 'failed',
+          error: {
+            code: err?.code || 'CREATE_FOLDER_FAILED',
+            reason: err.message,
+            recoveryHint: 'تأكد من صلاحيات الكتابة وصحة اسم المجلد.',
+          },
+          message: `فشل إنشاء المجلد: ${err.message}`,
+        });
       }
     }
 
@@ -198,8 +350,10 @@ export const fileOperation = tool({
       if (serverConfirmed !== true) {
         console.warn(`[officeFileTools:fileOperation] Blocked unconfirmed file delete: ${resolvedPath}`);
         const actionId = crypto.randomUUID();
-        return {
+        return buildToolResult({
           success: false,
+          verified: false,
+          state: 'awaiting_confirmation',
           status: 'awaiting_confirmation',
           requiresConfirmation: true,
           action: 'delete',
@@ -213,39 +367,76 @@ export const fileOperation = tool({
             title: `تأكيد حذف الملف: ${path.basename(resolvedPath)}`,
             reason: `حذف الملف أو المجلد (${resolvedPath}) إجراء حساس لا يمكن التراجع عنه`,
           },
-          message: `⚠️ تنبيه: حذف "${path.basename(resolvedPath)}" يتطلب تأكيدك الصريح عبر زر الموافقة أولاً.`,
-        };
+          error: {
+            code: 'CONFIRMATION_REQUIRED',
+            reason: 'حذف الملف يتطلب موافقة المستخدم الصريحة أولاً.',
+            recoveryHint: 'اضغط على زر الموافقة في الواجهة للمتابعة.',
+          },
+          message: `حذف "${path.basename(resolvedPath)}" يتطلب تأكيدك الصريح عبر زر الموافقة أولاً.`,
+        });
       }
 
       try {
         if (!fs.existsSync(resolvedPath)) {
-          return {
+          return buildToolResult({
             success: false,
             verified: false,
+            state: 'not_found',
+            error: {
+              code: 'FILE_NOT_FOUND',
+              reason: `الملف المطلوب حذفه غير موجود: ${resolvedPath}`,
+              recoveryHint: 'تأكد من المسار أو اسم الملف.',
+            },
             message: `الملف المطلوب حذفه غير موجود: ${resolvedPath}`,
-          };
+          });
         }
         fs.rmSync(resolvedPath, { recursive: true, force: true });
         if (fs.existsSync(resolvedPath)) {
-          return {
+          return buildToolResult({
             success: false,
             verified: false,
-            error: `فشل التحقق من حذف "${path.basename(resolvedPath)}" من القرص.`,
+            state: 'failed',
+            error: {
+              code: 'DELETE_VERIFY_FAILED',
+              reason: `فشل التحقق من حذف "${path.basename(resolvedPath)}" من القرص.`,
+              recoveryHint: 'تأكد من إغلاق الملف من أي برنامج يستخدمه وحاول مجدداً.',
+            },
             message: `فشل التحقق من حذف "${path.basename(resolvedPath)}" من القرص.`,
-          };
+          });
         }
-        return {
+        return buildToolResult({
           success: true,
           verified: true,
+          state: 'deleted',
           action: 'delete',
           path: resolvedPath,
-          message: `✓ تم حذف "${path.basename(resolvedPath)}" بنجاح.`,
-        };
+          message: `تم حذف "${path.basename(resolvedPath)}" بنجاح.`,
+        });
       } catch (err) {
-        return { success: false, verified: false, error: err.message };
+        return buildToolResult({
+          success: false,
+          verified: false,
+          state: 'failed',
+          error: {
+            code: err?.code || 'DELETE_FAILED',
+            reason: err.message,
+            recoveryHint: 'تأكد من أن الملف غير مفتوح في برنامج آخر.',
+          },
+          message: `فشل حذف الملف: ${err.message}`,
+        });
       }
     }
 
-    return { success: false, error: `عملية غير معروفة: ${action}` };
+    return buildToolResult({
+      success: false,
+      verified: false,
+      state: 'invalid_action',
+      error: {
+        code: 'UNKNOWN_ACTION',
+        reason: `عملية غير معروفة: ${action}`,
+        recoveryHint: 'استخدم أحد الإجراءات: list_desktop, open, create_folder, delete.',
+      },
+      message: `عملية غير معروفة: ${action}`,
+    });
   },
 });

@@ -14,6 +14,7 @@ import { routeCommand, filterToolsByDomain } from "../ai/router.js";
 import { aiTools } from "../ai/tools.js";
 import { controlMediaPlayback } from "../ai/tools/youtubeTools.js";
 import { matchZeroTokenFastPath } from "../ai/fastPath.js";
+import { getForegroundWindowInfo } from "../ai/utils/windowsShell.js";
 
 export { matchZeroTokenFastPath };
 
@@ -275,19 +276,8 @@ export function setupSocketHandler(io) {
         let toolArgsUsed;
 
         if (fastPathMatch.requiresBrowserForeground) {
-          // Check if foreground window is a supported browser (chrome, msedge, brave, firefox)
-          let isBrowserForeground = false;
-          try {
-            const { execSync } = await import("child_process");
-            const procName = execSync(
-              'powershell -NoProfile -Command "(Get-Process | Where-Object {$_.MainWindowHandle -eq (Add-Type -MemberDefinition \'[DllImport(\\\"user32.dll\\\")]public static extern IntPtr GetForegroundWindow();\' -Name W -Namespace N -PassThru)::GetForegroundWindow()}).ProcessName"',
-              { encoding: "utf8", timeout: 1500, windowsHide: true }
-            ).trim().toLowerCase();
-            isBrowserForeground = ["chrome", "msedge", "brave", "firefox"].some((b) => procName.includes(b));
-          } catch {
-            isBrowserForeground = false;
-          }
-          if (!isBrowserForeground) {
+          const fgInfo = await getForegroundWindowInfo();
+          if (!fgInfo.isBrowser) {
             const noBrowserReply = "مفيش متصفح مفتوح قدامك دلوقتي يا باشا.";
             socket.emit("ai_stream_chunk", { chunk: noBrowserReply, fullText: noBrowserReply });
             socket.emit("ai_stream_done", {
@@ -328,9 +318,9 @@ export function setupSocketHandler(io) {
           toolNameUsed = "listOrKillProcess";
           toolArgsUsed = { action: "find_port", port: fastPathMatch.port };
         } else if (fastPathMatch.type === "app") {
-          execResult = await aiTools.openApplication.execute({ appName: fastPathMatch.appName });
+          execResult = await aiTools.openApplication.execute({ app: fastPathMatch.appName });
           toolNameUsed = "openApplication";
-          toolArgsUsed = { appName: fastPathMatch.appName };
+          toolArgsUsed = { app: fastPathMatch.appName };
         } else if (fastPathMatch.type === "url") {
           execResult = await aiTools.openBrowserUrl.execute({ url: fastPathMatch.url });
           toolNameUsed = "openBrowserUrl";
@@ -350,9 +340,10 @@ export function setupSocketHandler(io) {
           result: execResult,
         };
 
+        const errReason = typeof execResult?.error === "object" ? execResult.error?.reason : execResult?.error;
         const replyText = execResult?.success
           ? fastPathMatch.reply
-          : `⚠️ تعذر تنفيذ الأمر محلياً: ${execResult?.error || "خطأ غير معروف"}`;
+          : `تعذر تنفيذ الأمر محلياً: ${errReason || "خطأ غير معروف"}`;
 
         socket.emit("ai_stream_chunk", {
           chunk: replyText,
@@ -446,9 +437,10 @@ export function setupSocketHandler(io) {
             args: directArgs,
             result: execResult,
           };
+          const dcErrReason = typeof execResult?.error === "object" ? execResult.error?.reason : execResult?.error;
           const replyText =
             execResult?.success === false
-              ? `مقدرتش أنفذ الأمر: ${execResult?.error || "حصلت مشكلة"}`
+              ? `مقدرتش أنفذ الأمر: ${dcErrReason || "حصلت مشكلة"}`
               : "تمام يا باشا، نفذتلك الأمر فوراً.";
           socket.emit("ai_stream_chunk", {
             chunk: replyText,
@@ -918,11 +910,12 @@ export function setupSocketHandler(io) {
               message: lastToolResult?.message || fullText || "تم التنفيذ بنجاح.",
             });
           } else {
+            const lastErrReason = typeof lastToolResult?.error === "object" ? lastToolResult.error?.reason : lastToolResult?.error;
             socket.emit("ai_action_confirmed", {
               actionId,
               action: realAction,
               success: false,
-              error: lastToolResult?.error || lastToolResult?.message || "فشل تنفيذ الإجراء.",
+              error: lastErrReason || lastToolResult?.message || "فشل تنفيذ الإجراء.",
             });
           }
 
@@ -964,8 +957,9 @@ export function setupSocketHandler(io) {
             ],
           });
         } else {
+          const errReason = typeof execResult?.error === "object" ? execResult.error?.reason : execResult?.error;
           const failureReason =
-            execResult?.error || execResult?.message || "فشل تنفيذ الإجراء أو التحقق من نتيجته على النظام.";
+            errReason || execResult?.message || "فشل تنفيذ الإجراء أو التحقق من نتيجته على النظام.";
           socket.emit("ai_action_confirmed", {
             actionId,
             action: realAction,

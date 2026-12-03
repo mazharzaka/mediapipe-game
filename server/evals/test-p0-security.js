@@ -9,8 +9,16 @@ import { fileOperation } from '../ai/tools/officeFileTools.js';
 async function runTests() {
   // 1. Verify `confirmed` is removed from inputSchema
   assert.strictEqual('confirmed' in controlPower.inputSchema.shape, false, 'controlPower should not have confirmed in inputSchema');
-  assert.strictEqual('confirmed' in listOrKillProcess.inputSchema.shape, false, 'listOrKillProcess should not have confirmed in inputSchema');
-  assert.strictEqual('confirmed' in fileOperation.inputSchema.shape, false, 'fileOperation should not have confirmed in inputSchema');
+  assert.strictEqual(
+    listOrKillProcess.inputSchema.options.every((opt) => !('confirmed' in opt.shape)),
+    true,
+    'listOrKillProcess should not have confirmed in any discriminatedUnion branch'
+  );
+  assert.strictEqual(
+    fileOperation.inputSchema.options.every((opt) => !('confirmed' in opt.shape)),
+    true,
+    'fileOperation should not have confirmed in any discriminatedUnion branch'
+  );
 
   // 2. Verify sensitive tools return awaiting_confirmation even if model passes fake confirmed: true
   const powerRes = await controlPower.execute({ action: 'shutdown', confirmed: true });

@@ -2,6 +2,7 @@ import { tool } from 'ai';
 import { z } from 'zod';
 import { exec } from 'child_process';
 import { launchUrlInChromeForeground } from './youtubeTools.js';
+import { buildToolResult, getForegroundWindowInfo } from '../utils/windowsShell.js';
 
 /**
  * Smart URL resolver for Egyptian Arabic & English website names, LinkedIn Profile, and search queries.
@@ -80,10 +81,11 @@ export function normalizeTabTargetTitle(rawTarget) {
  */
 export const openBrowserUrl = tool({
   description:
-    'فتح موقع إلكتروني أو رابط أو بحث جوجل في مقدمة ويندوز عبر Chrome/Start-Process. أمثلة: "افتح لينكد إن" (url: "linkedin"), "افتح جيت هاب" (url: "github"), "افتح شات جي بي تي" (url: "chatgpt"), "open google incognito" (incognito: true).',
+    'فتح المواقع الإلكترونية أو روابط البحث في Google Chrome (مثل https://www.linkedin.com/in/me/ عند طلب بروفايل أو حساب لينكد إن، https://github.com لجيت هاب، https://chatgpt.com لشات جي بي تي) مع دعم incognito: true للتصفح الخفي. أمثلة: "افتح لينكد إن" (url: "linkedin"), "افتح جيت هاب" (url: "github"), "open google incognito" (url: "google", incognito: true).',
   inputSchema: z.object({
     url: z
       .string()
+      .min(1)
       .describe(
         'رابط الموقع (مثل https://www.linkedin.com/in/me/ لبروفايل لينكد إن، https://github.com، https://chatgpt.com) أو اسم الموقع أو جملة البحث'
       ),
@@ -96,13 +98,19 @@ export const openBrowserUrl = tool({
   execute: async ({ url, incognito = false }) => {
     const targetUrl = resolveSmartUrl(url);
     if (!targetUrl) {
-      return {
+      return buildToolResult({
         success: false,
+        verified: false,
+        state: 'invalid_input',
         action: 'open_browser_url',
         details: { rawUrl: url },
-        error: 'URL is empty',
+        error: {
+          code: 'EMPTY_URL',
+          reason: 'الرابط أو اسم الموقع فارغ.',
+          recoveryHint: 'يرجى تحديد رابط الموقع أو كلمة البحث.',
+        },
         message: 'يرجى تحديد رابط الموقع أو كلمة البحث.',
-      };
+      });
     }
 
     const extraArgs = incognito ? ['--incognito'] : [];
@@ -110,38 +118,41 @@ export const openBrowserUrl = tool({
 
     const launchRes = await launchUrlInChromeForeground(targetUrl, extraArgs, 'Chrome');
     if (!launchRes.success) {
-      return {
+      return buildToolResult({
         success: false,
+        verified: false,
+        state: 'failed',
         action: 'open_browser_url',
         details: { url: targetUrl, incognito: Boolean(incognito) },
         error: launchRes.error,
         url: targetUrl,
         incognito: Boolean(incognito),
-        message: `فشل فتح المتصفح: ${launchRes.error}`,
-      };
+        message: `فشل فتح المتصفح: ${launchRes.error?.reason || launchRes.error}`,
+      });
     }
 
-    return {
+    return buildToolResult({
       success: true,
+      verified: true,
+      state: 'opened',
       action: 'open_browser_url',
       details: { url: targetUrl, incognito: Boolean(incognito), method: launchRes.method, foreground: Boolean(launchRes.foreground) },
-      error: null,
       url: targetUrl,
       incognito: Boolean(incognito),
       method: launchRes.method,
       pid: launchRes.pid || null,
       foreground: Boolean(launchRes.foreground),
-      message: `✓ تم فتح ${targetUrl}${incognito ? ' في وضع التصفح الخفي (Incognito)' : ''} بنجاح.`,
-    };
+      message: `تم فتح ${targetUrl}${incognito ? ' في وضع التصفح الخفي (Incognito)' : ''} بنجاح.`,
+    });
   },
 });
 
 /**
- * AI Tool: Execute browser tab actions (including targeted tab closing by window title)
+ * AI Tool: Execute browser tab actions with GetForegroundWindow guard before sending Ctrl+W
  */
 export const browserTabAction = tool({
   description:
-    'التحكم في تبويبات المتصفح (close_current_tab لإغلاق التاب الحالي أو تاب موقع محدد بتمرير targetTitle مثل YouTube أو LinkedIn، new_tab لفتح تاب جديد، reopen_closed_tab لإعادة فتح تاب مغلق، refresh_tab لتحديث الصفحة).',
+    'التحكم في تبويبات المتصفح: close_current_tab لإغلاق التاب الحالي (يرفض التنفيذ إذا لم تكن النافذة الأمامية متصفحاً) أو إغلاق تاب موقع محدد بتمرير targetTitle (مثل YouTube أو LinkedIn)، new_tab لفتح تاب جديد، reopen_closed_tab لإعادة فتح تاب مغلق، refresh_tab لتحديث الصفحة.',
   inputSchema: z.object({
     action: z
       .enum(['close_current_tab', 'new_tab', 'reopen_closed_tab', 'refresh_tab'])
@@ -156,7 +167,7 @@ export const browserTabAction = tool({
   execute: async ({ action, targetTitle }) => {
     const cleanTarget = normalizeTabTargetTitle(targetTitle);
 
-    // Targeted tab closing: locate browser window with matching MainWindowTitle, bring to foreground, send Ctrl+W
+    // Targeted tab closing: locate browser window with matching MainWindowTitle, bring to foreground, verify, send Ctrl+W
     if (action === 'close_current_tab' && cleanTarget) {
       const safePattern = cleanTarget.replace(/'/g, "''");
       const psTargetedScript = [
@@ -168,7 +179,7 @@ export const browserTabAction = tool({
         '  [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);',
         '}',
         '"@;',
-        `$procs = Get-Process -Name chrome,msedge,brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match '${safePattern}' };`,
+        `$procs = Get-Process -Name chrome,msedge,brave,firefox -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -match '${safePattern}' };`,
         'if (-not $procs) { Write-Output "NOT_FOUND"; exit 0 }',
         '$win = $procs | Select-Object -First 1;',
         '[Win32TabFocus]::ShowWindowAsync($win.MainWindowHandle, 9) | Out-Null;',
@@ -186,36 +197,57 @@ export const browserTabAction = tool({
           { shell: 'cmd.exe', timeout: 7000 },
           (err, stdout) => {
             if (err) {
-              resolve({
-                success: false,
-                action,
-                targetTitle: cleanTarget,
-                error: err.message,
-                message: `تعذر البحث عن نافذة (${cleanTarget}): ${err.message}`,
-              });
+              resolve(
+                buildToolResult({
+                  success: false,
+                  verified: false,
+                  state: 'failed',
+                  action,
+                  targetTitle: cleanTarget,
+                  error: {
+                    code: 'TAB_CLOSE_FAILED',
+                    reason: err.message,
+                    recoveryHint: 'تأكد من أن المتصفح مفتوح وحاول مرة أخرى.',
+                  },
+                  message: `تعذر البحث عن نافذة (${cleanTarget}): ${err.message}`,
+                })
+              );
               return;
             }
 
             const out = (stdout || '').trim();
             if (out.includes('NOT_FOUND') || !out.includes('CLOSED:')) {
-              resolve({
-                success: false,
-                action,
-                targetTitle: cleanTarget,
-                found: false,
-                message: `لم يتم العثور على تبويب نشط بعنوان "${cleanTarget}" في المتصفح حالياً.`,
-              });
+              resolve(
+                buildToolResult({
+                  success: false,
+                  verified: false,
+                  state: 'not_found',
+                  action,
+                  targetTitle: cleanTarget,
+                  found: false,
+                  error: {
+                    code: 'TAB_NOT_FOUND',
+                    reason: `لم يتم العثور على تبويب نشط بعنوان "${cleanTarget}" في المتصفح.`,
+                    recoveryHint: 'تأكد أن التبويب مفتوح أو نشط في المتصفح.',
+                  },
+                  message: `لم يتم العثور على تبويب نشط بعنوان "${cleanTarget}" في المتصفح حالياً.`,
+                })
+              );
               return;
             }
 
             const closedTitle = out.split('CLOSED:')[1]?.trim() || cleanTarget;
-            resolve({
-              success: true,
-              action,
-              targetTitle: cleanTarget,
-              closedWindow: closedTitle,
-              message: `✓ تم تفعيل نافذة (${closedTitle}) وإغلاق تبويب ${cleanTarget} بنجاح.`,
-            });
+            resolve(
+              buildToolResult({
+                success: true,
+                verified: true,
+                state: 'closed',
+                action,
+                targetTitle: cleanTarget,
+                closedWindow: closedTitle,
+                message: `تم تفعيل نافذة (${closedTitle}) وإغلاق تبويب ${cleanTarget} بنجاح.`,
+              })
+            );
           }
         );
       });
@@ -230,7 +262,35 @@ export const browserTabAction = tool({
 
     const keys = sendKeyMap[action];
     if (!keys) {
-      return { success: false, error: `إجراء تاب غير مدعوم: ${action}` };
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'invalid_action',
+        error: {
+          code: 'UNSUPPORTED_TAB_ACTION',
+          reason: `إجراء تاب غير مدعوم: ${action}`,
+          recoveryHint: 'استخدم close_current_tab أو new_tab أو reopen_closed_tab أو refresh_tab.',
+        },
+        message: `إجراء تاب غير مدعوم: ${action}`,
+      });
+    }
+
+    // Ground-truth Foreground Window check: refuse Ctrl+W (and tab shortcuts) if active window is not a browser
+    const fgInfo = await getForegroundWindowInfo();
+    if (!fgInfo.isBrowser) {
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'blocked',
+        action,
+        foregroundProcess: fgInfo.processName || null,
+        error: {
+          code: 'NOT_BROWSER_FOREGROUND',
+          reason: `النافذة النشطة حالياً (${fgInfo.processName || 'غير معروفة'}) ليست متصفحاً مدعوماً (chrome, msedge, brave, firefox)، تم رفض إرسال الاختصار لحماية نوافذك.`,
+          recoveryHint: 'اجعل نافذة المتصفح هي النافذة النشطة أولاً ثم أعد المحاولة.',
+        },
+        message: 'مفيش متصفح في المقدمة دلوقتي، افتح المتصفح الأول عشان مقفلش برنامج تاني بالغلط.',
+      });
     }
 
     const psCmd = `powershell -NoProfile -Command "(New-Object -ComObject WScript.Shell).SendKeys('${keys}')"`;
@@ -238,18 +298,31 @@ export const browserTabAction = tool({
     return new Promise((resolve) => {
       exec(psCmd, { shell: 'cmd.exe', timeout: 5000 }, (err) => {
         if (err) {
-          resolve({
-            success: false,
-            action,
-            error: err.message,
-            message: `فشل تنفيذ إجراء التبويب (${action}): ${err.message}`,
-          });
+          resolve(
+            buildToolResult({
+              success: false,
+              verified: false,
+              state: 'failed',
+              action,
+              error: {
+                code: 'TAB_ACTION_FAILED',
+                reason: err.message,
+                recoveryHint: 'تأكد من أن المتصفح نشط وحاول مرة أخرى.',
+              },
+              message: `فشل تنفيذ إجراء التبويب (${action}): ${err.message}`,
+            })
+          );
         } else {
-          resolve({
-            success: true,
-            action,
-            message: `✓ تم تنفيذ (${action}) على المتصفح بنجاح.`,
-          });
+          resolve(
+            buildToolResult({
+              success: true,
+              verified: true,
+              state: 'completed',
+              action,
+              foregroundProcess: fgInfo.processName,
+              message: `تم تنفيذ (${action}) على المتصفح بنجاح.`,
+            })
+          );
         }
       });
     });

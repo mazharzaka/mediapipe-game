@@ -1,8 +1,9 @@
 import { tool } from 'ai';
 import { z } from 'zod';
-import { exec, execFile, spawn } from 'child_process';
+import { exec, spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
+import { buildToolResult, openWithWindowsShell } from '../utils/windowsShell.js';
 
 /**
  * Locate Google Chrome executable across standard Windows installation directories.
@@ -40,7 +41,7 @@ export function bringBrowserWindowToFront(preferredTitlePattern = 'YouTube|Chrom
     '}',
     '"@;',
     'Start-Sleep -Milliseconds 350;',
-    '$procs = Get-Process -Name chrome,msedge,brave -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 };',
+    '$procs = Get-Process -Name chrome,msedge,brave,firefox -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 };',
     'if ($procs) {',
     `  $win = $procs | Where-Object { $_.MainWindowTitle -match '${safePattern}' } | Select-Object -First 1;`,
     '  if (-not $win) { $win = $procs | Select-Object -First 1 }',
@@ -68,13 +69,21 @@ export function bringBrowserWindowToFront(preferredTitlePattern = 'YouTube|Chrom
 }
 
 /**
- * Launch a URL reliably in Windows foreground via PowerShell Start-Process (execFile),
+ * Launch a URL reliably in Windows foreground via openWithWindowsShell (explorer.exe + Start-Process fallback),
  * with Chrome direct spawn for extra flags like --incognito, followed by foreground window focus.
  */
 export async function launchUrlInChromeForeground(targetUrl, extraChromeArgs = [], focusPattern = 'Chrome') {
   const safeUrl = String(targetUrl || '').trim();
   if (!safeUrl) {
-    return { success: false, error: 'URL is empty' };
+    return {
+      success: false,
+      verified: false,
+      error: {
+        code: 'EMPTY_URL',
+        reason: 'الرابط المطلوب فتحه فارغ.',
+        recoveryHint: 'مرّر رابطاً صحيحاً.',
+      },
+    };
   }
 
   const chromeExe = findWindowsChromeExecutable();
@@ -114,6 +123,7 @@ export async function launchUrlInChromeForeground(targetUrl, extraChromeArgs = [
       const focusInfo = await bringBrowserWindowToFront(focusPattern);
       return {
         success: true,
+        verified: true,
         method: launched.method,
         executable: launched.executable,
         pid: launched.pid,
@@ -122,28 +132,19 @@ export async function launchUrlInChromeForeground(targetUrl, extraChromeArgs = [
     }
   }
 
-  // Primary Windows foreground launch via PowerShell Start-Process (avoids cmd.exe '&' truncation)
-  const psRes = await new Promise((resolve) => {
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Start-Process '${safeUrl.replace(/'/g, "''")}'`],
-      { timeout: 6000 },
-      (err) => {
-        if (err) {
-          resolve({ success: false, error: err.message });
-        } else {
-          resolve({ success: true, method: 'powershell_start_process' });
-        }
-      }
-    );
-  });
-
-  if (psRes.success) {
+  // Primary Windows foreground launch via unified openWithWindowsShell (explorer.exe -> Start-Process fallback)
+  const shellRes = await openWithWindowsShell(safeUrl);
+  if (shellRes.success) {
     const focusInfo = await bringBrowserWindowToFront(focusPattern);
-    return { ...psRes, foreground: focusInfo.focused };
+    return {
+      success: true,
+      verified: true,
+      method: shellRes.method,
+      foreground: focusInfo.focused,
+    };
   }
 
-  // Secondary fallback: direct Chrome spawn if Start-Process failed
+  // Secondary fallback: direct Chrome spawn if Windows Shell failed
   if (chromeExe) {
     const launched = await new Promise((resolve) => {
       try {
@@ -157,18 +158,40 @@ export async function launchUrlInChromeForeground(targetUrl, extraChromeArgs = [
         child.once('error', (err) => {
           if (!settled) {
             settled = true;
-            resolve({ success: false, error: err.message });
+            resolve({
+              success: false,
+              verified: false,
+              error: {
+                code: 'CHROME_SPAWN_FAILED',
+                reason: err.message,
+                recoveryHint: 'تأكد من تثبيت متصفح Chrome أو المتصفح الافتراضي.',
+              },
+            });
           }
         });
         child.once('spawn', () => {
           child.unref();
           if (!settled) {
             settled = true;
-            resolve({ success: true, method: 'chrome_spawn', executable: chromeExe, pid: child.pid });
+            resolve({
+              success: true,
+              verified: true,
+              method: 'chrome_spawn',
+              executable: chromeExe,
+              pid: child.pid,
+            });
           }
         });
       } catch (err) {
-        resolve({ success: false, error: err.message });
+        resolve({
+          success: false,
+          verified: false,
+          error: {
+            code: 'CHROME_SPAWN_FAILED',
+            reason: err.message,
+            recoveryHint: 'تأكد من تثبيت متصفح Chrome.',
+          },
+        });
       }
     });
     if (launched.success) {
@@ -177,7 +200,7 @@ export async function launchUrlInChromeForeground(targetUrl, extraChromeArgs = [
     }
   }
 
-  return psRes;
+  return shellRes;
 }
 
 /**
@@ -185,7 +208,7 @@ export async function launchUrlInChromeForeground(targetUrl, extraChromeArgs = [
  */
 export const playYoutubeVideo = tool({
   description:
-    'فتح موقع يوتيوب (الصفحة الرئيسية) أو البحث عن فيديو/ماتش/أغنية محددة بالاسم على يوتيوب وتشغيلها في مقدمة ويندوز. أمثلة عربية/إنجليزية: "افتح لي اليوتيوب" (query: ""), "هات لي ماتش برشلونة" (query: "ماتش برشلونة"), "play Barcelona match". تحذير: لا تستخدم هذه الأداة لأي أمر يحتوي على إشارة مكانية على الشاشة مثل "أول فيديو على اليمين" أو "التاني على الشمال".',
+    'فتح موقع يوتيوب (الصفحة الرئيسية) أو البحث عن فيديو/ماتش/أغنية محددة بالاسم على يوتيوب وتشغيلها في مقدمة ويندوز. أمثلة: "افتح لي اليوتيوب" (query: ""), "هات لي ماتش برشلونة" (query: "ماتش برشلونة"), "play Barcelona match". تحذير: لا تستخدم هذه الأداة لأي أمر يحتوي على إشارة مكانية على الشاشة مثل "أول فيديو على اليمين" أو "التاني على الشمال".',
   inputSchema: z.object({
     query: z
       .string()
@@ -213,21 +236,24 @@ export const playYoutubeVideo = tool({
       const launchResult = await launchUrlInChromeForeground(homeUrl, [], 'YouTube|Chrome');
       console.log(`[Tool:playYoutubeVideo] Homepage launch result: success=${launchResult.success}, method=${launchResult.method}`);
       if (!launchResult.success) {
-        return {
+        return buildToolResult({
           success: false,
+          verified: false,
+          state: 'failed',
           action: 'open_youtube_home',
           details: { query: cleanQuery || 'YouTube', url: homeUrl },
           error: launchResult.error,
           query: cleanQuery || 'YouTube',
           url: homeUrl,
-          message: `فشل فتح يوتيوب في المتصفح: ${launchResult.error}`,
-        };
+          message: `فشل فتح يوتيوب في المتصفح: ${launchResult.error?.reason || launchResult.error}`,
+        });
       }
-      return {
+      return buildToolResult({
         success: true,
+        verified: true,
+        state: 'opened',
         action: 'open_youtube_home',
         details: { url: homeUrl, method: launchResult.method, foreground: Boolean(launchResult.foreground) },
-        error: null,
         query: cleanQuery || 'YouTube',
         videoId: null,
         url: homeUrl,
@@ -236,8 +262,8 @@ export const playYoutubeVideo = tool({
         method: launchResult.method,
         pid: launchResult.pid || null,
         foreground: Boolean(launchResult.foreground),
-        message: '✓ تم فتح يوتيوب في المقدمة يا باشا! 🎬',
-      };
+        message: 'تم فتح يوتيوب في المقدمة يا باشا.',
+      });
     }
 
     const fallbackSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanQuery)}`;
@@ -277,22 +303,25 @@ export const playYoutubeVideo = tool({
     const launchResult = await launchUrlInChromeForeground(videoUrl, [], 'YouTube|Chrome');
     console.log(`[Tool:playYoutubeVideo] Video launch result: success=${launchResult.success}, url=${videoUrl}, method=${launchResult.method}`);
     if (!launchResult.success) {
-      return {
+      return buildToolResult({
         success: false,
+        verified: false,
+        state: 'failed',
         action: 'play_youtube_video',
         details: { query: cleanQuery, url: videoUrl, videoId },
         error: launchResult.error,
         query: cleanQuery,
         url: videoUrl,
-        message: `فشل فتح يوتيوب في المتصفح: ${launchResult.error}`,
-      };
+        message: `فشل فتح يوتيوب في المتصفح: ${launchResult.error?.reason || launchResult.error}`,
+      });
     }
 
-    return {
+    return buildToolResult({
       success: true,
+      verified: true,
+      state: directVideo ? 'playing' : 'search_opened',
       action: 'play_youtube_video',
       details: { query: cleanQuery, videoId, url: videoUrl, directVideo, method: launchResult.method },
-      error: null,
       query: cleanQuery,
       videoId,
       url: videoUrl,
@@ -301,31 +330,41 @@ export const playYoutubeVideo = tool({
       pid: launchResult.pid || null,
       foreground: Boolean(launchResult.foreground),
       message: directVideo
-        ? `✓ تم تشغيل فيديو يوتيوب في المقدمة: ${videoUrl}`
-        : `✓ تم فتح نتائج بحث يوتيوب في المقدمة عن: "${cleanQuery}"`,
-    };
+        ? `تم تشغيل فيديو يوتيوب في المقدمة: ${videoUrl}`
+        : `تم فتح نتائج بحث يوتيوب في المقدمة عن: "${cleanQuery}"`,
+    });
   },
 });
+
+const INTENSITY_PULSES = {
+  slight: 3,
+  medium: 7,
+  high: 15,
+};
 
 /**
  * AI Tool: Control Windows Media Playback and Volume via Virtual Key Codes
  */
 export const controlMediaPlayback = tool({
   description:
-    'التحكم الفوري في الصوت وتشغيل الوسائط على ويندوز. أمثلة: "علي الصوت" (volume_up)، "وطي الصوت" (volume_down)، "اعمل ميوت" (mute)، "وقف/شغل الفيديو" (play_pause)، "الفيديو التالي" (next). Examples: "volume up", "mute audio", "pause video".',
+    'التحكم الفوري في الصوت وتشغيل الوسائط على ويندوز: play_pause (تشغيل/إيقاف)، mute (كتم الصوت)، volume_up (رفع الصوت)، volume_down (خفض الصوت)، next (التالي). يدعم intensity (slight | medium | high) لتحديد شدة رفع أو خفض الصوت.',
   inputSchema: z.object({
     action: z
       .enum(['play_pause', 'mute', 'volume_up', 'volume_down', 'next'])
       .describe('إجراء التحكم في الميديا والصوت (play_pause | mute | volume_up | volume_down | next)'),
+    intensity: z
+      .enum(['slight', 'medium', 'high'])
+      .optional()
+      .describe('شدة التغيير عند رفع أو خفض الصوت: slight (بسيطة), medium (متوسطة), high (عالية)'),
     repeat: z
       .number()
       .int()
       .min(1)
       .max(20)
       .optional()
-      .describe('عدد النبضات المتتالية (افتراضياً 7 نبضات = ~14% لرفع وخفض الصوت، و 1 لباقي الأوامر)'),
+      .describe('عدد النبضات المتتالية (1 إلى 20)'),
   }),
-  execute: async ({ action, repeat }) => {
+  execute: async ({ action, intensity, repeat }) => {
     const keyMap = {
       play_pause: 179, // 0xB3 VK_MEDIA_PLAY_PAUSE
       mute: 173,       // 0xAD VK_VOLUME_MUTE
@@ -336,35 +375,59 @@ export const controlMediaPlayback = tool({
 
     const charCode = keyMap[action];
     if (!charCode) {
-      return { success: false, action, details: {}, error: `إجراء غير مدعوم: ${action}` };
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'invalid_action',
+        action,
+        details: {},
+        error: {
+          code: 'UNSUPPORTED_MEDIA_ACTION',
+          reason: `إجراء غير مدعوم: ${action}`,
+          recoveryHint: 'استخدم play_pause أو mute أو volume_up أو volume_down أو next.',
+        },
+        message: `إجراء غير مدعوم: ${action}`,
+      });
     }
 
     const isVolumeStep = action === 'volume_up' || action === 'volume_down';
-    const defaultPulses = isVolumeStep ? 7 : 1;
-    const count = Math.max(1, Math.min(repeat && repeat > 1 ? repeat : defaultPulses, 20));
+    const intensityPulses = intensity ? INTENSITY_PULSES[intensity] : undefined;
+    const defaultPulses = isVolumeStep ? (intensityPulses ?? 7) : 1;
+    const count = Math.max(1, Math.min(repeat && repeat > 0 ? repeat : defaultPulses, 20));
     const psCmd = `powershell -NoProfile -Command "$w = New-Object -ComObject WScript.Shell; for($i=0; $i -lt ${count}; $i++) { $w.SendKeys([char]${charCode}); Start-Sleep -Milliseconds 35 }"`;
 
     console.log(`[Tool:controlMediaPlayback] Executing action=${action}, pulses=${count}`);
     return new Promise((resolve) => {
       exec(psCmd, { shell: 'cmd.exe', timeout: 5000 }, (err) => {
         if (err) {
-          resolve({
-            success: false,
-            action,
-            details: { pulses: count },
-            error: err.message,
-            message: `فشل تنفيذ أمر الميديا (${action}): ${err.message}`,
-          });
+          resolve(
+            buildToolResult({
+              success: false,
+              verified: false,
+              state: 'failed',
+              action,
+              details: { pulses: count },
+              error: {
+                code: 'MEDIA_KEY_FAILED',
+                reason: err.message,
+                recoveryHint: 'حاول مرة أخرى وتأكد من أن النظام يستجيب لأوامر الوسائط.',
+              },
+              message: `فشل تنفيذ أمر الميديا (${action}): ${err.message}`,
+            })
+          );
         } else {
-          resolve({
-            success: true,
-            action,
-            details: { pulses: count },
-            error: null,
-            pulses: count,
-            repeat: count,
-            message: `✓ تم تنفيذ أمر الميديا (${action}) بنجاح (${count} نبضات).`,
-          });
+          resolve(
+            buildToolResult({
+              success: true,
+              verified: true,
+              state: 'completed',
+              action,
+              details: { pulses: count, intensity: intensity || null },
+              pulses: count,
+              repeat: count,
+              message: `تم تنفيذ أمر الميديا (${action}) بنجاح (${count} نبضات).`,
+            })
+          );
         }
       });
     });

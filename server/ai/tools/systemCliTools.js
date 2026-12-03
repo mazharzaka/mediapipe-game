@@ -1,10 +1,43 @@
 import { tool } from 'ai';
 import { z } from 'zod';
-import { spawn, exec } from 'child_process';
+import { spawn, exec, execFile } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import crypto from 'crypto';
+import { buildToolResult } from '../utils/windowsShell.js';
+
+const APP_PROCESS_IMAGES = {
+  'VS Code': ['code.exe'],
+  Antigravity: ['antigravity.exe', 'antigravity ide.exe'],
+  Chrome: ['chrome.exe'],
+  Terminal: ['windowsterminal.exe', 'cmd.exe'],
+  Calculator: ['calculatorapp.exe', 'calc.exe'],
+  Explorer: ['explorer.exe'],
+  Notepad: ['notepad.exe'],
+};
+
+/**
+ * Verify via Windows `tasklist` whether any of the expected process image names is currently running.
+ */
+function verifyProcessInTasklist(expectedImages = []) {
+  return new Promise((resolve) => {
+    execFile('tasklist', ['/FO', 'CSV', '/NH'], { timeout: 4000 }, (err, stdout) => {
+      if (err || !stdout) {
+        resolve({ verified: false, matchedProcess: null });
+        return;
+      }
+      const lowerOut = stdout.toLowerCase();
+      for (const img of expectedImages) {
+        if (lowerOut.includes(`"${img.toLowerCase()}"`)) {
+          resolve({ verified: true, matchedProcess: img });
+          return;
+        }
+      }
+      resolve({ verified: false, matchedProcess: null });
+    });
+  });
+}
 
 /**
  * Intelligent Windows application resolver.
@@ -71,11 +104,11 @@ export function resolveAppExecutable(appName) {
 }
 
 /**
- * AI Tool: Open Windows applications with optional target path
+ * AI Tool: Open Windows applications with tasklist Ground-Truth verification
  */
 export const openApplication = tool({
   description:
-    'فتح البرامج والتطبيقات على Windows (VS Code, Antigravity, Chrome, Terminal, Calculator, Explorer, Notepad) مع دعم تمرير مسار مجلد أو ملف اختياري. أمثلة: "افتح في اس كود" (app: "VS Code"), "افتح الحاسبة" (app: "Calculator"), "open terminal" (app: "Terminal").',
+    'فتح برامج وتطبيقات ويندوز الحقيقية (VS Code, Antigravity, Chrome, Terminal, Calculator, Explorer, Notepad) مع دعم تمرير مسار مجلد أو ملف اختياري، والتحقق من تشغيل العملية عبر tasklist. أمثلة: "افتح في اس كود" (app: "VS Code"), "افتح الحاسبة" (app: "Calculator"), "open terminal" (app: "Terminal").',
   inputSchema: z.object({
     app: z
       .enum(['VS Code', 'Antigravity', 'Chrome', 'Terminal', 'Calculator', 'Explorer', 'Notepad'])
@@ -89,7 +122,6 @@ export const openApplication = tool({
     const exe = resolveAppExecutable(app);
     let effectivePath = targetPath ? targetPath.trim() : null;
 
-    // Resolve relative path against workspace root if provided
     if (effectivePath && !path.isAbsolute(effectivePath)) {
       effectivePath = path.resolve(process.cwd(), effectivePath);
     }
@@ -109,26 +141,58 @@ export const openApplication = tool({
       });
       child.unref();
 
+      // Wait briefly for Windows process registration, then verify via tasklist
+      await new Promise((r) => setTimeout(r, 600));
+      const expectedImages = APP_PROCESS_IMAGES[app] || [path.basename(exe)];
+      const taskCheck = await verifyProcessInTasklist(expectedImages);
+
+      if (!taskCheck.verified) {
+        return buildToolResult({
+          success: false,
+          verified: false,
+          state: 'unverified',
+          action: 'open_application',
+          details: { app, executable: exe, path: effectivePath },
+          app,
+          executable: exe,
+          path: effectivePath,
+          error: {
+            code: 'PROCESS_NOT_VERIFIED',
+            reason: `تم محاولة تشغيل ${app} لكن لم يتم رصد العملية في tasklist.`,
+            recoveryHint: `تأكد من تثبيت ${app} على الجهاز أو مرّر المسار الصحيح.`,
+          },
+          message: `حاولت أفتح ${app} بس ملقتش العملية شغالة في النظام.`,
+        });
+      }
+
       const detailsText = effectivePath ? ` مع المسار: ${effectivePath}` : '';
-      return {
+      return buildToolResult({
         success: true,
+        verified: true,
+        state: 'running',
         action: 'open_application',
-        details: { app, executable: exe, path: effectivePath },
-        error: null,
+        details: { app, executable: exe, path: effectivePath, matchedProcess: taskCheck.matchedProcess },
         app,
         executable: exe,
         path: effectivePath,
-        message: `✓ تم تشغيل تطبيق ${app} بنجاح${detailsText}.`,
-      };
+        message: `تم تشغيل تطبيق ${app} بنجاح${detailsText}.`,
+      });
     } catch (err) {
       console.error(`[Tool:openApplication Error]:`, err.message);
-      return {
+      return buildToolResult({
         success: false,
+        verified: false,
+        state: 'failed',
         action: 'open_application',
         details: { app, path: effectivePath },
-        error: `فشل فتح تطبيق ${app}: ${err.message}`,
         app,
-      };
+        error: {
+          code: 'APP_LAUNCH_FAILED',
+          reason: `فشل فتح تطبيق ${app}: ${err.message}`,
+          recoveryHint: `تأكد من وجود برنامج ${app} على النظام.`,
+        },
+        message: `فشل فتح تطبيق ${app}: ${err.message}`,
+      });
     }
   },
 });
@@ -138,10 +202,10 @@ export const openApplication = tool({
  */
 export const runTerminalCommand = tool({
   description:
-    'تنفيذ أوامر التيرمنال والـ CLI في مجلد محدد مع مهلة 15 ثانية، واسترجاع مخرجات stdout و stderr لتحليلها واكتشاف الأخطاء. للأوامر المستمرة مثل npm run dev، يفتحها في نافذة مستقلة دون تعليق السيرفر.',
+    'تنفيذ أوامر التيرمنال والـ CLI في مجلد محدد مع مهلة 15 ثانية، واسترجاع مخرجات stdout و stderr بدقة لتحليلها واكتشاف الأخطاء. للأوامر المستمرة مثل npm run dev يفتحها في نافذة مستقلة.',
   inputSchema: z.object({
-    command: z.string().describe('أمر التيرمنال المراد تنفيذه (مثل: dir, node -v, git status, npm run dev, netstat -ano)'),
-    cwd: z.string().optional().describe('مجلد العمل المطلوب لتنفيذ الأمر فيه (افتراضياً مجلد المشروع الحالي)'),
+    command: z.string().min(1).describe('أمر التيرمنال المراد تنفيذه (مثل: dir, node -v, git status, npm run dev, netstat -ano)'),
+    cwd: z.string().optional().describe('مجلد العمل المطلوب لتنفيذه فيه (افتراضياً مجلد المشروع الحالي)'),
     isLongRunning: z
       .boolean()
       .optional()
@@ -150,10 +214,22 @@ export const runTerminalCommand = tool({
   execute: async ({ command, cwd, isLongRunning }, { serverConfirmed = false } = {}) => {
     const trimmedCommand = (command || '').trim();
     if (!trimmedCommand) {
-      return { success: false, exitCode: 1, stdout: '', stderr: 'لم يتم تمرير أي أمر للتنفيذ.' };
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'invalid_input',
+        exitCode: 1,
+        stdout: '',
+        stderr: 'لم يتم تمرير أي أمر للتنفيذ.',
+        error: {
+          code: 'EMPTY_COMMAND',
+          reason: 'لم يتم تمرير أي أمر للتنفيذ.',
+          recoveryHint: 'أدخل أمر تيرمنال صالحاً.',
+        },
+        message: 'لم يتم تمرير أي أمر للتنفيذ.',
+      });
     }
 
-    // Programmatic Guardrail: Block destructive terminal commands without server-side human confirmation
     const lowerCmd = trimmedCommand.toLowerCase();
     const destructivePatterns = [
       /\bshutdown\b/,
@@ -170,8 +246,10 @@ export const runTerminalCommand = tool({
     if (isDestructive && serverConfirmed !== true) {
       console.warn(`[systemCliTools:runTerminalCommand] Blocked unconfirmed destructive command: ${trimmedCommand}`);
       const actionId = crypto.randomUUID();
-      return {
+      return buildToolResult({
         success: false,
+        verified: false,
+        state: 'awaiting_confirmation',
         status: 'awaiting_confirmation',
         requiresConfirmation: true,
         action: 'terminal_command',
@@ -184,14 +262,19 @@ export const runTerminalCommand = tool({
           title: `تأكيد تنفيذ أمر خطير في التيرمنال`,
           reason: `الأمر "${trimmedCommand}" قد يحذف ملفات أو يوقف النظام/العمليات ويتطلب تأكيدك الصريح.`,
         },
-        message: `⚠️ تنبيه: تم حجب تنفيذ الأمر "${trimmedCommand}" لأنه يحتوي على عملية حساسة/مدمرة، ويتطلب تأكيدك الصريح عبر زر الموافقة أولاً.`,
-      };
+        error: {
+          code: 'CONFIRMATION_REQUIRED',
+          reason: `الأمر "${trimmedCommand}" حساس ويتطلب موافقة المستخدم.`,
+          recoveryHint: 'اضغط على زر الموافقة في الواجهة للمتابعة.',
+        },
+        message: `تم حجب تنفيذ الأمر "${trimmedCommand}" لأنه يحتوي على عملية حساسة ويتطلب تأكيدك الصريح أولاً.`,
+      });
     }
 
-    const defaultCwd = path.resolve(process.cwd(), '..'); // project root or cwd
-    const effectiveCwd = cwd ? path.resolve(cwd) : (fs.existsSync('d:\\projects\\mediapipe-game') ? 'd:\\projects\\mediapipe-game' : process.cwd());
+    const effectiveCwd = cwd
+      ? path.resolve(cwd)
+      : (fs.existsSync('d:\\projects\\mediapipe-game') ? 'd:\\projects\\mediapipe-game' : process.cwd());
 
-    // Auto-detect persistent servers or watchers
     const isPersistent =
       isLongRunning ||
       /(?:npm\s+(?:run\s+)?(?:dev|start|watch)|vite|nodemon|next\s+dev)/i.test(trimmedCommand);
@@ -206,31 +289,41 @@ export const runTerminalCommand = tool({
         });
         child.unref();
 
-        return {
+        return buildToolResult({
           success: true,
+          verified: true,
+          state: 'running_background',
           exitCode: 0,
           isBackground: true,
           stdout: `تم تشغيل الأمر "${trimmedCommand}" في نافذة Terminal مستقلة في الخلفية داخل المجلد "${effectiveCwd}".`,
           stderr: '',
-        };
+          message: `تم تشغيل "${trimmedCommand}" في نافذة مستقلة.`,
+        });
       } catch (err) {
-        return {
+        return buildToolResult({
           success: false,
+          verified: false,
+          state: 'failed',
           exitCode: 1,
           stdout: '',
           stderr: `تعذر تشغيل نافذة التيرمنال المستقلة: ${err.message}`,
-        };
+          error: {
+            code: 'PERSISTENT_CMD_FAILED',
+            reason: err.message,
+            recoveryHint: 'تأكد من صحة مسار المجلد وأعد المحاولة.',
+          },
+          message: `تعذر تشغيل نافذة التيرمنال المستقلة: ${err.message}`,
+        });
       }
     }
 
-    // Execute standard command with strict 15000ms timeout
     return new Promise((resolve) => {
       exec(
         trimmedCommand,
         {
           cwd: effectiveCwd,
           timeout: 15000,
-          maxBuffer: 2 * 1024 * 1024, // 2MB
+          maxBuffer: 2 * 1024 * 1024,
           shell: 'cmd.exe',
         },
         (error, stdout, stderr) => {
@@ -243,14 +336,28 @@ export const runTerminalCommand = tool({
           const outClean = clipText(stdout);
           const errClean = clipText(stderr);
           const exitCode = error ? (typeof error.code === 'number' ? error.code : 1) : 0;
+          const ok = !error || exitCode === 0;
 
-          resolve({
-            success: !error || exitCode === 0,
-            exitCode,
-            stdout: outClean,
-            stderr: errClean,
-            cwd: effectiveCwd,
-          });
+          resolve(
+            buildToolResult({
+              success: ok,
+              verified: true,
+              state: ok ? 'completed' : 'failed',
+              exitCode,
+              stdout: outClean,
+              stderr: errClean,
+              cwd: effectiveCwd,
+              ...(ok
+                ? {}
+                : {
+                    error: {
+                      code: `EXIT_CODE_${exitCode}`,
+                      reason: errClean || error?.message || 'فشل تنفيذ الأمر.',
+                      recoveryHint: 'راجع مخرجات stderr وصحح الأمر.',
+                    },
+                  }),
+            })
+          );
         }
       );
     });
@@ -258,43 +365,68 @@ export const runTerminalCommand = tool({
 });
 
 /**
- * AI Tool: Inspect or terminate processes (port checking, process listing, killing)
+ * AI Tool: Inspect or terminate processes with discriminatedUnion Poka-Yoke schema
  */
 export const listOrKillProcess = tool({
   description:
-    'فحص العمليات الجارية على النظام (معرفة ما يعمل على بورت معين عبر netstat أو اسم البرنامج) أو إغلاق تطبيق/عملية عند الطلب الصريح.',
-  inputSchema: z.object({
-    action: z
-      .enum(['list', 'find_port', 'kill'])
-      .describe('نوع الإجراء: list لعرض العمليات، find_port لمعرفة ما يعمل على بورت معين، kill لإغلاق عملية'),
-    port: z.number().optional().describe('رقم المنفذ (البورت) للبحث عنه عند اختيار find_port (مثل: 3000, 5173)'),
-    processName: z.string().optional().describe('اسم البرنامج مثل node.exe أو Code.exe للبحث أو الإغلاق'),
-    pid: z.number().optional().describe('معرف العملية (PID) لإنهائها بدقة عند اختيار kill'),
-  }),
+    'فحص العمليات الجارية على النظام أو معرفة ما يعمل على بورت معين أو إغلاق تطبيق/عملية: list لعرض العمليات (مع processName اختياري)، find_port لمعرفة ما يعمل على بورت محدد (يتطلب port من 1 إلى 65535)، kill لإنهاء عملية عبر pid أو processName (يتطلب تأكيد المستخدم).',
+  inputSchema: z.discriminatedUnion('action', [
+    z.strictObject({
+      action: z.literal('list').describe('عرض قائمة العمليات الجارية'),
+      processName: z.string().min(1).optional().describe('اسم البرنامج لتصفية القائمة مثل node.exe (اختياري)'),
+    }),
+    z.strictObject({
+      action: z.literal('find_port').describe('معرفة العملية التي تستخدم بورت معين'),
+      port: z.number().int().min(1).max(65535).describe('رقم المنفذ (البورت) الصحيح من 1 إلى 65535 (مثل: 3000, 5173)'),
+    }),
+    z.strictObject({
+      action: z.literal('kill').describe('إنهاء عملية أو برنامج قيد التشغيل (يتطلب تأكيد المستخدم)'),
+      pid: z.number().int().positive().optional().describe('معرف العملية (PID) لإنهائها بدقة'),
+      processName: z.string().min(1).optional().describe('اسم البرنامج مثل node.exe أو Code.exe لإنهائه'),
+    }),
+  ]),
   execute: async ({ action, port, processName, pid }, { serverConfirmed = false } = {}) => {
     if (action === 'find_port') {
       if (!port) {
-        return { success: false, error: 'يجب تحديد رقم البورت (port) للبحث عنه.' };
+        return buildToolResult({
+          success: false,
+          verified: false,
+          state: 'invalid_input',
+          error: {
+            code: 'MISSING_PORT',
+            reason: 'يجب تحديد رقم البورت (port) للبحث عنه.',
+            recoveryHint: 'مرّر رقم بورت صحيحاً بين 1 و 65535.',
+          },
+          message: 'يجب تحديد رقم البورت للبحث عنه.',
+        });
       }
       return new Promise((resolve) => {
         exec(`netstat -ano | findstr :${port}`, { shell: 'cmd.exe', timeout: 5000 }, (err, stdout) => {
           if (err || !stdout.trim()) {
-            resolve({
-              success: true,
-              port,
-              found: false,
-              message: `لا توجد أي عملية تستمع حالياً على المنفذ (Port ${port}).`,
-            });
+            resolve(
+              buildToolResult({
+                success: true,
+                verified: true,
+                state: 'completed',
+                port,
+                found: false,
+                message: `لا توجد أي عملية تستمع حالياً على المنفذ (Port ${port}).`,
+              })
+            );
             return;
           }
           const lines = stdout.trim().split('\n').map((l) => l.trim()).slice(0, 10);
-          resolve({
-            success: true,
-            port,
-            found: true,
-            rawOutput: lines.join('\n'),
-            message: `تم العثور على العمليات التالية على المنفذ ${port}:\n${lines.join('\n')}`,
-          });
+          resolve(
+            buildToolResult({
+              success: true,
+              verified: true,
+              state: 'completed',
+              port,
+              found: true,
+              rawOutput: lines.join('\n'),
+              message: `تم العثور على العمليات التالية على المنفذ ${port}:\n${lines.join('\n')}`,
+            })
+          );
         });
       });
     }
@@ -304,8 +436,10 @@ export const listOrKillProcess = tool({
       if (serverConfirmed !== true) {
         console.warn(`[systemCliTools:listOrKillProcess] Blocked unconfirmed process kill: ${targetDesc}`);
         const actionId = crypto.randomUUID();
-        return {
+        return buildToolResult({
           success: false,
+          verified: false,
+          state: 'awaiting_confirmation',
           status: 'awaiting_confirmation',
           requiresConfirmation: true,
           action: 'kill',
@@ -315,12 +449,17 @@ export const listOrKillProcess = tool({
             toolName: 'listOrKillProcess',
             realAction: 'kill',
             action: 'kill',
-            args: { action, port, processName, pid },
+            args: { action, ...(pid !== undefined ? { pid } : {}), ...(processName ? { processName } : {}) },
             title: `تأكيد إنهاء العملية: ${targetDesc}`,
             reason: `إنهاء العملية (${targetDesc}) بالإجبار قد يؤدي لفقدان بيانات غير محفوظة`,
           },
-          message: `⚠️ تنبيه: إنهاء العملية (${targetDesc}) يتطلب تأكيدك الصريح أولاً.`,
-        };
+          error: {
+            code: 'CONFIRMATION_REQUIRED',
+            reason: `إنهاء العملية (${targetDesc}) يتطلب تأكيدك الصريح أولاً.`,
+            recoveryHint: 'اضغط على زر الموافقة في الواجهة للمتابعة.',
+          },
+          message: `إنهاء العملية (${targetDesc}) يتطلب تأكيدك الصريح أولاً.`,
+        });
       }
 
       let killCmd = '';
@@ -329,25 +468,45 @@ export const listOrKillProcess = tool({
       } else if (processName) {
         killCmd = `taskkill /IM "${processName}" /F`;
       } else {
-        return { success: false, error: 'يجب تمرير معرف العملية (pid) أو اسم البرنامج (processName) لإنهائه.' };
+        return buildToolResult({
+          success: false,
+          verified: false,
+          state: 'invalid_input',
+          error: {
+            code: 'MISSING_PROCESS_TARGET',
+            reason: 'يجب تمرير معرف العملية (pid) أو اسم البرنامج (processName) لإنهائه.',
+            recoveryHint: 'مرّر pid أو processName.',
+          },
+          message: 'يجب تمرير معرف العملية أو اسم البرنامج لإنهائه.',
+        });
       }
 
       return new Promise((resolve) => {
         exec(killCmd, { shell: 'cmd.exe', timeout: 5000 }, (err, stdout, stderr) => {
           if (err) {
-            resolve({
-              success: false,
-              verified: false,
-              error: stderr.trim() || err.message,
-              message: `فشل إنهاء العملية: ${stderr.trim() || err.message}`,
-            });
+            resolve(
+              buildToolResult({
+                success: false,
+                verified: false,
+                state: 'failed',
+                error: {
+                  code: 'TASKKILL_FAILED',
+                  reason: stderr.trim() || err.message,
+                  recoveryHint: 'تأكد من أن العملية ما زالت تعمل وأن لديك الصلاحية لإنهائها.',
+                },
+                message: `فشل إنهاء العملية: ${stderr.trim() || err.message}`,
+              })
+            );
           } else {
-            resolve({
-              success: true,
-              verified: true,
-              message: `✓ تم إنهاء العملية بنجاح (${pid ? `PID: ${pid}` : processName}).`,
-              details: stdout.trim(),
-            });
+            resolve(
+              buildToolResult({
+                success: true,
+                verified: true,
+                state: 'killed',
+                message: `تم إنهاء العملية بنجاح (${pid ? `PID: ${pid}` : processName}).`,
+                details: stdout.trim(),
+              })
+            );
           }
         });
       });
@@ -358,15 +517,31 @@ export const listOrKillProcess = tool({
       const filter = processName ? ` | findstr /i "${processName}"` : '';
       exec(`tasklist /FO TABLE /NH${filter}`, { shell: 'cmd.exe', timeout: 7000 }, (err, stdout) => {
         if (err || !stdout.trim()) {
-          resolve({ success: false, error: 'تعذر جلب قائمة العمليات الجارية.' });
+          resolve(
+            buildToolResult({
+              success: false,
+              verified: false,
+              state: 'failed',
+              error: {
+                code: 'TASKLIST_FAILED',
+                reason: 'تعذر جلب قائمة العمليات الجارية.',
+                recoveryHint: 'حاول مرة أخرى أو أزل الفلتر.',
+              },
+              message: 'تعذر جلب قائمة العمليات الجارية.',
+            })
+          );
           return;
         }
         const lines = stdout.trim().split('\n').map((l) => l.trim()).slice(0, 15);
-        resolve({
-          success: true,
-          count: lines.length,
-          processes: lines.join('\n'),
-        });
+        resolve(
+          buildToolResult({
+            success: true,
+            verified: true,
+            state: 'completed',
+            count: lines.length,
+            processes: lines.join('\n'),
+          })
+        );
       });
     });
   },

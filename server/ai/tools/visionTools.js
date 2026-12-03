@@ -6,6 +6,7 @@ import path from 'path';
 import os from 'os';
 import { generateText } from 'ai';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
+import { buildToolResult } from '../utils/windowsShell.js';
 
 // Strictly multimodal vision models (NEVER text-only models like Groq)
 const MULTIMODAL_VISION_MODELS = [
@@ -45,14 +46,13 @@ export const captureAndAnalyzeScreen = tool({
     console.log(`[Tool:captureAndAnalyzeScreen] Capturing live Windows screenshot for question: "${question || 'describe screen'}"`);
 
     try {
-      // 1. Capture screen to temporary PNG via direct execFile powershell.exe (15s timeout + 1 retry on cold start)
       const captureOnce = () =>
         new Promise((resolve, reject) => {
           execFile(
             'powershell.exe',
             ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psScript],
             { timeout: 15000 },
-            (err, stdout, stderr) => {
+            (err, _stdout, stderr) => {
               if (err) {
                 return reject(new Error(stderr?.trim() || err.message));
               }
@@ -72,11 +72,9 @@ export const captureAndAnalyzeScreen = tool({
         throw new Error('لم يتم إنشاء ملف لقطة الشاشة المؤقت.');
       }
 
-      // 2. Read PNG buffer
       const imageBuffer = fs.readFileSync(tempFilePath);
       console.log(`[Tool:captureAndAnalyzeScreen] Screenshot captured (${imageBuffer.length} bytes). Sending to Multimodal Vision...`);
 
-      // 3. Analyze using Multimodal Vision models ONLY (15s timeout each)
       const apiKey = (process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY || '').trim();
       if (!apiKey) {
         throw new Error('مفتاح Gemini API غير موجود في ملف .env');
@@ -124,26 +122,32 @@ export const captureAndAnalyzeScreen = tool({
       }
 
       console.log(`[Tool:captureAndAnalyzeScreen] Success via ${usedModel} (${text.length} chars)`);
-      return {
+      return buildToolResult({
         success: true,
+        verified: true,
+        state: 'completed',
         action: 'capture_and_analyze_screen',
         details: { model: usedModel, screenshotBytes: imageBuffer.length, question: userPrompt },
-        error: null,
         model: usedModel,
         analysis: text,
         message: text,
-      };
+      });
     } catch (err) {
       console.error('[Tool:captureAndAnalyzeScreen Error]:', err.message);
-      return {
+      return buildToolResult({
         success: false,
+        verified: false,
+        state: 'failed',
         action: 'capture_and_analyze_screen',
         details: { question },
-        error: err.message,
+        error: {
+          code: 'VISION_CAPTURE_FAILED',
+          reason: err.message,
+          recoveryHint: 'تأكد من صلاحية مفتاح Gemini API ومن توفر الشاشة الرئيسية.',
+        },
         message: `تعذر التقاط أو تحليل الشاشة: ${err.message}`,
-      };
+      });
     } finally {
-      // Always clean up temporary screenshot file
       try {
         if (fs.existsSync(tempFilePath)) {
           fs.unlinkSync(tempFilePath);

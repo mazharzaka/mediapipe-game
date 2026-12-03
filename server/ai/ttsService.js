@@ -1,4 +1,4 @@
-import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
+import { Communicate } from "edge-tts-universal";
 
 const VOICE_NAME = "ar-EG-ShakirNeural";
 const MAX_CACHE_SIZE = 50;
@@ -20,7 +20,7 @@ export function cleanTextForTts(rawText) {
 }
 
 /**
- * Synthesizes Egyptian Arabic male speech (ar-EG-ShakirNeural) as an MP3 Buffer.
+ * Synthesizes Egyptian Arabic male speech (ar-EG-ShakirNeural) as an MP3 Buffer (audio/mpeg).
  * Uses an in-memory LRU-like cache for the last 50 sentences.
  */
 export async function synthesizeEgyptianSpeech(rawText) {
@@ -37,15 +37,22 @@ export async function synthesizeEgyptianSpeech(rawText) {
     return cached;
   }
 
-  const tts = new MsEdgeTTS();
-  await tts.setMetadata(VOICE_NAME, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+  const communicate = new Communicate(cleaned, {
+    voice: VOICE_NAME,
+    connectionTimeout: 10000,
+  });
 
-  const { audioStream } = tts.toStream(cleaned);
   const chunks = [];
-  for await (const chunk of audioStream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  for await (const chunk of communicate.stream()) {
+    if (chunk.type === "audio" && chunk.data) {
+      chunks.push(Buffer.isBuffer(chunk.data) ? chunk.data : Buffer.from(chunk.data));
+    }
   }
+
   const buffer = Buffer.concat(chunks);
+  if (buffer.length === 0) {
+    throw new Error("edge-tts-universal returned empty audio buffer");
+  }
 
   if (ttsCache.size >= MAX_CACHE_SIZE) {
     const oldestKey = ttsCache.keys().next().value;

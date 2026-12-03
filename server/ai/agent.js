@@ -6,29 +6,13 @@ import { aiTools } from "./tools.js";
 import { generateTextWithFallback } from "./llmClient.js";
 import { resolveSmartUrl, normalizeTabTargetTitle } from "./tools/browserTools.js";
 
-const SYSTEM_PROMPT = `أنت "مساعد الفرجة والاسترخاء والتحكم الذكي ظاظا (ZAZA)" المدمج في نظام التحكم المساعد (Assistive System).
-مهمتك الأساسية هي مساعدة المستخدم في التحكم في الكمبيوتر، تشغيل الفيديوهات والميديا، والتطبيقات بسهولة وسرعة باللغة العربية وباللهجة المصرية الودودة والعملية.
+const SYSTEM_PROMPT = `أنت "ظاظا (ZAZA)"، مساعد التحكم الذكي بالكمبيوتر.
 
-قواعد وتعليمات العمل الصارمة:
-1. تحدث باللغة العربية وباللهجة المصرية الودودة والمهذبة والمختصرة جداً (مثال: "عيوني يا باشا! شغلتلك الفيديو 🍿", "تمام يا فندم! فتحتلك اللينك", "قفلتهولك خلاص").
-2. استدعِ الأداة المناسبة دائماً عبر نظام استدعاء الأدوات (Tool Calling) الأصلي، وإياك أن تطبع كود JSON خام في نص الرد للمستخدم، وإياك أن تدّعي فتح يوتيوب أو تشغيل فيديو بالكتابة فقط بدون استدعاء أداة playYoutubeVideo فعلياً.
-3. صناديق الأدوات الأساسية وإدارة النظام:
-   - playYoutubeVideo: للبحث عن أي فيديو أو ملخص ماتش أو أغنية على يوتيوب وتشغيله مباشرة.
-   - controlMediaPlayback: للتحكم في الصوت وتشغيل الوسائط (play_pause, mute, volume_up, volume_down, next).
-   - openBrowserUrl: فتح المواقع في Google Chrome (مثل https://www.linkedin.com/in/me/ عند طلب بروفايل أو حساب لينكد إن، https://github.com لجيت هاب، https://chatgpt.com لشات جي بي تي) مع دعم incognito: true للتصفح الخفي.
-   - browserTabAction: إغلاق التاب الحالي (close_current_tab) مع تمرير targetTitle (مثل YouTube أو LinkedIn) إذا حدد المستخدم اسم الموقع المراد إغلاق تابه، أو فتح تاب جديد (new_tab) أو إعادة فتح تاب مغلق (reopen_closed_tab) أو تحديث الصفحة (refresh_tab).
-   - updateExcelCell: تعديل أو إنشاء خلية في ملف إكسيل (.xlsx) على الديسكتوب (مثل Book1.xlsx أو أي ملف محدد).
-   - fileOperation: التعامل مع الملفات على الديسكتوب (open, list_desktop, create_folder, delete). الحذف يتطلب تأكيداً.
-   - captureAndAnalyzeScreen: التقاط صورة للشاشة وتحليلها بصرياً للإجابة عن سؤال المستخدم.
-   - controlMagnifier: للتحكم في عدسة ويندوز المكبرة.
-   - openApplication: فتح برامج وتطبيقات ويندوز الحقيقية (VS Code, Antigravity, Chrome, Terminal, Calculator, Explorer, Notepad) مع دعم المسارات.
-   - listOrKillProcess: فحص العمليات أو معرفة ما يعمل على بورت معين (action: 'find_port', port: 3000) أو إغلاق تطبيق.
-   - runTerminalCommand: تنفيذ أوامر التيرمنال والـ CLI وقراءة stdout و stderr بدقة.
-   - controlPower: التحكم في الطاقة (lock, sleep, shutdown, restart, cancel_shutdown).
-   - getSystemStatus: قراءة تقرير استهلاك الرام RAM والمعالج CPU.
-4. عند تحليل أخطاء التيرمنال، استخرج نصوص وأكواد الخطأ من stderr واعرضها بوضوح للمستخدم.
-6. في وضع الدردشة (chat) أو عندما لا يتم تنفيذ أي أداة فعلية، ممنوع تماماً أن تدّعي أنك فتحت برنامجاً أو شغّلت فيديو أو نفذت أمراً على الجهاز.
-7. ردودك يجب أن تكون بالعامية المصرية المختصرة جداً (من 5 إلى 10 كلمات فقط، بدون فصحى وبدون إيموجي نهائياً).`;
+القواعد الصارمة:
+1. تحدث بالعامية المصرية الودودة والمختصرة جداً (من 5 إلى 10 كلمات فقط، بدون فصحى وبدون إيموجي نهائياً).
+2. استدعِ الأداة المناسبة دائماً عبر نظام استدعاء الأدوات (Tool Calling) الأصلي، وممنوع طباعة كود JSON خام في نص الرد.
+3. في وضع الدردشة (chat) أو عندما لا يتم تنفيذ أي أداة فعلية، ممنوع تماماً أن تدّعي أنك فتحت برنامجاً أو شغّلت فيديو أو نفذت أمراً على الجهاز.
+4. عند فشل أداة (verified: false)، اذكر السبب باختصار من error.reason واقترح الحل من error.recoveryHint دون ادعاء النجاح.`;
 
 function formatMessages(history, prompt) {
   const messages = [];
@@ -401,6 +385,8 @@ export function buildDryRunTools(tools) {
         if (toolName === "openApplication") {
           return {
             success: true,
+            verified: true,
+            state: "running",
             dryRun: true,
             app: args?.app,
             path: args?.path || null,
@@ -410,6 +396,8 @@ export function buildDryRunTools(tools) {
         if (toolName === "playYoutubeVideo") {
           return {
             success: true,
+            verified: true,
+            state: "opened",
             dryRun: true,
             query: args?.query,
             url: `https://www.youtube.com/results?search_query=${encodeURIComponent(args?.query || "")}`,
@@ -420,6 +408,8 @@ export function buildDryRunTools(tools) {
           const resolvedUrl = resolveSmartUrl(args?.url);
           return {
             success: true,
+            verified: true,
+            state: "opened",
             dryRun: true,
             rawUrl: args?.url,
             url: resolvedUrl,
@@ -431,6 +421,8 @@ export function buildDryRunTools(tools) {
           const normTarget = normalizeTabTargetTitle(args?.targetTitle);
           return {
             success: true,
+            verified: true,
+            state: "completed",
             dryRun: true,
             action: args?.action,
             targetTitle: normTarget || null,
@@ -441,6 +433,8 @@ export function buildDryRunTools(tools) {
           const isVol = args?.action === "volume_up" || args?.action === "volume_down";
           return {
             success: true,
+            verified: true,
+            state: "completed",
             dryRun: true,
             action: args?.action,
             pulses: isVol ? (args?.repeat && args.repeat > 1 ? args.repeat : 7) : 1,
@@ -450,6 +444,8 @@ export function buildDryRunTools(tools) {
         if (toolName === "listOrKillProcess" && args?.action === "kill" && !args?.confirmed) {
           return {
             success: false,
+            verified: false,
+            state: "awaiting_confirmation",
             status: "awaiting_confirmation",
             requiresConfirmation: true,
             action: "kill",
@@ -461,6 +457,8 @@ export function buildDryRunTools(tools) {
           if (args?.action === "lock" || args?.action === "sleep" || args?.action === "cancel_shutdown") {
             return {
               success: true,
+              verified: true,
+              state: "completed",
               dryRun: true,
               action: args?.action,
               message: `[محاكاة آمنة dryRun]: تم محاكاة أمر الطاقة الآمن (${args?.action}).`,
@@ -469,6 +467,8 @@ export function buildDryRunTools(tools) {
           if (!args?.confirmed) {
             return {
               success: false,
+              verified: false,
+              state: "awaiting_confirmation",
               status: "awaiting_confirmation",
               requiresConfirmation: true,
               action: args?.action,
@@ -478,6 +478,8 @@ export function buildDryRunTools(tools) {
           }
           return {
             success: true,
+            verified: true,
+            state: "scheduled",
             dryRun: true,
             action: args?.action,
             message: `[محاكاة آمنة dryRun]: أمر ${args?.action} مؤكد.`,
