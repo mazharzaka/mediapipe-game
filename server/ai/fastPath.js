@@ -1,3 +1,6 @@
+import os from "os";
+import path from "path";
+
 /**
  * ZAZA (ظاظا) Wake-Word Normalization & Zero-Token Local Fast Path
  * Handles all Egyptian Arabic & English phonetic variations of ZAZA
@@ -230,7 +233,7 @@ export function matchZeroTokenFastPath(rawPrompt) {
     }
   }
 
-  // 10. Open 7 Closed Apps & Known Websites
+  // 10. Open Fixed Apps, Basic Folders & Known Websites (0 tokens)
   if (lower.startsWith("افتح ") || lower.startsWith("open ")) {
     const target = lower.replace(/^(?:افتح|open)\s+/, "").trim();
     const appMap = {
@@ -248,12 +251,17 @@ export function matchZeroTokenFastPath(rawPrompt) {
       "terminal": "Terminal",
       "حاسبه": "Calculator",
       "الحاسبه": "Calculator",
+      "اله حاسبه": "Calculator",
+      "الاله الحاسبه": "Calculator",
       "calculator": "Calculator",
+      "calc": "Calculator",
       "ملفات": "Explorer",
       "الملفات": "Explorer",
       "explorer": "Explorer",
       "نوتباد": "Notepad",
       "النوتباد": "Notepad",
+      "نوت باد": "Notepad",
+      "النوت باد": "Notepad",
       "notepad": "Notepad",
     };
     if (appMap[target]) {
@@ -262,6 +270,26 @@ export function matchZeroTokenFastPath(rawPrompt) {
         appName: appMap[target],
         tokensUsed: 0,
         reply: `فتحتلك ${appMap[target]} يا باشا.`,
+      };
+    }
+
+    const folderMap = {
+      "ديسكتوب": { path: path.join(os.homedir(), "Desktop"), label: "الديسكتوب" },
+      "الديسكتوب": { path: path.join(os.homedir(), "Desktop"), label: "الديسكتوب" },
+      "سطح المكتب": { path: path.join(os.homedir(), "Desktop"), label: "سطح المكتب" },
+      "desktop": { path: path.join(os.homedir(), "Desktop"), label: "Desktop" },
+      "داونلودز": { path: path.join(os.homedir(), "Downloads"), label: "التنزيلات" },
+      "الداونلودز": { path: path.join(os.homedir(), "Downloads"), label: "التنزيلات" },
+      "تنزيلات": { path: path.join(os.homedir(), "Downloads"), label: "التنزيلات" },
+      "التنزيلات": { path: path.join(os.homedir(), "Downloads"), label: "التنزيلات" },
+      "downloads": { path: path.join(os.homedir(), "Downloads"), label: "Downloads" },
+    };
+    if (folderMap[target]) {
+      return {
+        type: "folder",
+        path: folderMap[target].path,
+        tokensUsed: 0,
+        reply: `فتحتلك ${folderMap[target].label} يا باشا.`,
       };
     }
 

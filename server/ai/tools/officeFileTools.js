@@ -71,14 +71,12 @@ export const updateExcelCell = tool({
   inputSchema: z.object({
     fileName: z
       .string()
-      .min(1)
       .describe('اسم ملف الإكسيل (مثل Book1.xlsx أو _test_stage6.xlsx) أو مساره الكامل'),
     cell: z
       .string()
-      .regex(/^[A-Z]{1,3}[1-9]\d{0,5}$/i, 'عنوان الخلية غير صالح، يجب أن يكون مثل A1 أو B3')
       .describe('عنوان الخلية المطلوب تعديلها بصيغة صحيحة (مثل A1 أو B3 أو AA10)'),
     value: z
-      .union([z.string(), z.number()])
+      .string()
       .describe('القيمة المراد كتابتها في الخلية (رقم أو نص مثل 500)'),
     sheetName: z
       .string()
@@ -87,11 +85,25 @@ export const updateExcelCell = tool({
     openAfterSave: z
       .boolean()
       .optional()
-      .default(false)
       .describe('ضع true إذا طلب المستخدم فتح ملف الإكسيل في البرنامج بعد الحفظ'),
   }),
   execute: async ({ fileName, cell, value, sheetName, openAfterSave = false }) => {
     try {
+      const cellRef = String(cell || '').trim().toUpperCase();
+      if (!/^[A-Z]{1,3}[1-9]\d{0,5}$/.test(cellRef)) {
+        return buildToolResult({
+          success: false,
+          verified: false,
+          state: 'invalid_input',
+          error: {
+            code: 'INVALID_CELL',
+            reason: `عنوان الخلية غير صالح: "${cell}". يجب أن يكون مثل A1 أو B3.`,
+            recoveryHint: 'استخدم عنوان خلية إكسيل صحيح مثل A1 أو B2.',
+          },
+          message: `عنوان الخلية غير صالح: "${cell}".`,
+        });
+      }
+
       let cleanFileName = (fileName || 'Book1.xlsx').trim();
       if (!cleanFileName.toLowerCase().endsWith('.xlsx')) {
         cleanFileName += '.xlsx';
@@ -102,8 +114,6 @@ export const updateExcelCell = tool({
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
-
-      const cellRef = (cell || 'A1').trim().toUpperCase();
 
       // Convert numeric strings cleanly to numbers
       let parsedValue = value;
@@ -183,23 +193,15 @@ export const updateExcelCell = tool({
 export const fileOperation = tool({
   description:
     'التعامل مع الملفات والمجلدات على سطح المكتب: list_desktop لعرض ملفات الديسكتوب (بدون target)، open لفتح ملف أو مجلد (يتطلب target)، create_folder لإنشاء مجلد (يتطلب target)، delete لحذف ملف أو مجلد (يتطلب target وموافقة المستخدم).',
-  inputSchema: z.discriminatedUnion('action', [
-    z.strictObject({
-      action: z.literal('list_desktop').describe('عرض الملفات والمجلدات الموجودة على سطح المكتب'),
-    }),
-    z.strictObject({
-      action: z.literal('open').describe('فتح ملف أو مجلد موجود'),
-      target: z.string().min(1).describe('اسم الملف أو المجلد على الديسكتوب أو مساره الكامل'),
-    }),
-    z.strictObject({
-      action: z.literal('create_folder').describe('إنشاء مجلد جديد'),
-      target: z.string().min(1).describe('اسم المجلد المراد إنشاؤه على الديسكتوب أو مساره الكامل'),
-    }),
-    z.strictObject({
-      action: z.literal('delete').describe('حذف ملف أو مجلد (يتطلب تأكيد المستخدم)'),
-      target: z.string().min(1).describe('اسم الملف أو المجلد المراد حذفه على الديسكتوب أو مساره الكامل'),
-    }),
-  ]),
+  inputSchema: z.object({
+    action: z
+      .enum(['open', 'list_desktop', 'create_folder', 'delete'])
+      .describe('نوع العملية على الملفات: open أو list_desktop أو create_folder أو delete'),
+    target: z
+      .string()
+      .optional()
+      .describe('اسم الملف أو المجلد على الديسكتوب أو مساره الكامل (مطلوب لـ open و create_folder و delete)'),
+  }),
   execute: async ({ action, target }, { serverConfirmed = false } = {}) => {
     const desktopDir = path.join(os.homedir(), 'Desktop');
 

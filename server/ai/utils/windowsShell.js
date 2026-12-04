@@ -1,4 +1,5 @@
 import { execFile } from 'child_process';
+import fs from 'fs';
 
 /**
  * Standard tool result builder enforcing the unified contract:
@@ -37,8 +38,94 @@ export function buildToolResult({
 }
 
 /**
- * Opens a URL, file, or folder on Windows using execFile('explorer.exe', [target], { windowsHide: false })
- * with PowerShell Start-Process as fallback, avoiding cmd.exe start issues with spaces and '&'.
+ * Opens a web URL (https?://) exclusively via rundll32.exe url.dll,FileProtocolHandler
+ * with PowerShell Start-Process as fallback. Never passes URLs to explorer.exe.
+ */
+async function openUrlWithProtocolHandler(rawUrl) {
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(rawUrl);
+  } catch {
+    return {
+      success: false,
+      verified: false,
+      method: null,
+      error: {
+        code: 'INVALID_URL',
+        reason: `الرابط غير صالح: ${rawUrl}`,
+        recoveryHint: 'تأكد من أن الرابط يبدأ بـ https:// أو http:// ومُنسق بشكل صحيح.',
+      },
+    };
+  }
+
+  const finalUrl = parsedUrl.toString();
+
+  // Primary: rundll32.exe url.dll,FileProtocolHandler (handles ?, =, &, and encoded Arabic queries cleanly)
+  const rundllRes = await new Promise((resolve) => {
+    try {
+      execFile(
+        'rundll32.exe',
+        ['url.dll,FileProtocolHandler', finalUrl],
+        { windowsHide: false, timeout: 6000 },
+        (err) => {
+          if (err) {
+            resolve({ ok: false, error: err });
+          } else {
+            resolve({ ok: true, method: 'url_protocol_handler' });
+          }
+        }
+      );
+    } catch (err) {
+      resolve({ ok: false, error: err });
+    }
+  });
+
+  if (rundllRes.ok) {
+    return {
+      success: true,
+      verified: true,
+      method: rundllRes.method,
+      url: finalUrl,
+    };
+  }
+
+  // Fallback: PowerShell Start-Process
+  const escaped = finalUrl.replace(/'/g, "''");
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Start-Process '${escaped}'`],
+      { timeout: 6000 },
+      (err, _stdout, stderr) => {
+        if (err) {
+          resolve({
+            success: false,
+            verified: false,
+            method: 'powershell_start_process',
+            url: finalUrl,
+            error: {
+              code: 'URL_OPEN_FAILED',
+              reason: stderr?.trim() || err.message,
+              recoveryHint: 'تأكد من وجود متصفح افتراضي مثبت على النظام.',
+            },
+          });
+        } else {
+          resolve({
+            success: true,
+            verified: true,
+            method: 'powershell_start_process',
+            url: finalUrl,
+          });
+        }
+      }
+    );
+  });
+}
+
+/**
+ * Opens a URL or local file/folder on Windows.
+ * - URLs (/^https?:\/\//i): validated with new URL() and opened via rundll32 url.dll,FileProtocolHandler (never explorer.exe).
+ * - Local paths: verified with fs.existsSync() first, then opened via explorer.exe with Start-Process fallback.
  */
 export async function openWithWindowsShell(target) {
   const safeTarget = String(target || '').trim();
@@ -55,12 +142,30 @@ export async function openWithWindowsShell(target) {
     };
   }
 
-  // Primary: explorer.exe (handles URLs, files, folders, and spaces/ampersands safely via argv)
+  // 1. Web URLs: strict protocol handler path (NEVER explorer.exe)
+  if (/^https?:\/\//i.test(safeTarget)) {
+    return openUrlWithProtocolHandler(safeTarget);
+  }
+
+  // 2. Local files / folders: must exist on disk before launching
+  if (!fs.existsSync(safeTarget)) {
+    return {
+      success: false,
+      verified: false,
+      method: null,
+      error: {
+        code: 'FILE_NOT_FOUND',
+        reason: `المسار غير موجود على القرص: ${safeTarget}`,
+        recoveryHint: 'تأكد من صحة اسم الملف أو المجلد.',
+      },
+    };
+  }
+
+  // Primary for local files/folders: explorer.exe
   const explorerRes = await new Promise((resolve) => {
     try {
       execFile('explorer.exe', [safeTarget], { windowsHide: false, timeout: 6000 }, (err) => {
-        // Note: explorer.exe frequently exits with code 1 even when it successfully hands off to the shell.
-        // Only treat ENOENT/EACCES/EBUSY/spawn failures or non-1 errors as actual failures.
+        // explorer.exe often exits with code 1 even when opening a folder/file successfully
         if (err && err.code !== 1 && err.code !== '1') {
           resolve({ ok: false, error: err });
         } else {
@@ -80,9 +185,9 @@ export async function openWithWindowsShell(target) {
     };
   }
 
-  // Fallback: PowerShell Start-Process
+  // Fallback for local files/folders: PowerShell Start-Process
   const escaped = safeTarget.replace(/'/g, "''");
-  const psRes = await new Promise((resolve) => {
+  return new Promise((resolve) => {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Start-Process -FilePath '${escaped}'`],
@@ -96,7 +201,7 @@ export async function openWithWindowsShell(target) {
             error: {
               code: err.code === 'EBUSY' ? 'FILE_LOCKED' : 'SHELL_OPEN_FAILED',
               reason: stderr?.trim() || err.message,
-              recoveryHint: 'تأكد من صحة المسار أو الرابط وأعد المحاولة.',
+              recoveryHint: 'تأكد من صحة المسار وأعد المحاولة.',
             },
           });
         } else {
@@ -109,8 +214,6 @@ export async function openWithWindowsShell(target) {
       }
     );
   });
-
-  return psRes;
 }
 
 const SUPPORTED_BROWSERS = ['chrome', 'msedge', 'brave', 'firefox'];

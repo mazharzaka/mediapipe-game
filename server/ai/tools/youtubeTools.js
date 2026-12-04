@@ -132,14 +132,15 @@ export async function launchUrlInChromeForeground(targetUrl, extraChromeArgs = [
     }
   }
 
-  // Primary Windows foreground launch via unified openWithWindowsShell (explorer.exe -> Start-Process fallback)
+  // Primary Windows foreground launch via unified openWithWindowsShell (url_protocol_handler -> Start-Process fallback)
   const shellRes = await openWithWindowsShell(safeUrl);
-  if (shellRes.success) {
+  if (shellRes.success && shellRes.verified) {
     const focusInfo = await bringBrowserWindowToFront(focusPattern);
     return {
       success: true,
       verified: true,
       method: shellRes.method,
+      url: shellRes.url || safeUrl,
       foreground: focusInfo.focused,
     };
   }
@@ -213,7 +214,6 @@ export const playYoutubeVideo = tool({
     query: z
       .string()
       .optional()
-      .default('')
       .describe('اسم الفيديو أو الماتش أو الأغنية للبحث (مثل: "ماتش برشلونة"، "سورة الكهف")، أو اتركه فارغاً "" لفتح الصفحة الرئيسية ليوتيوب مباشرة'),
   }),
   execute: async ({ query = '' }) => {
@@ -301,18 +301,28 @@ export const playYoutubeVideo = tool({
     }
 
     const launchResult = await launchUrlInChromeForeground(videoUrl, [], 'YouTube|Chrome');
-    console.log(`[Tool:playYoutubeVideo] Video launch result: success=${launchResult.success}, url=${videoUrl}, method=${launchResult.method}`);
-    if (!launchResult.success) {
+    const finalOpenedUrl = launchResult.url || videoUrl;
+    const isVerifiedHttps =
+      Boolean(launchResult.success) &&
+      Boolean(launchResult.verified) &&
+      finalOpenedUrl.startsWith('https://');
+
+    console.log(`[Tool:playYoutubeVideo] Video launch result: success=${launchResult.success}, verified=${isVerifiedHttps}, url=${finalOpenedUrl}, method=${launchResult.method}`);
+    if (!isVerifiedHttps) {
       return buildToolResult({
         success: false,
         verified: false,
         state: 'failed',
         action: 'play_youtube_video',
-        details: { query: cleanQuery, url: videoUrl, videoId },
-        error: launchResult.error,
+        details: { query: cleanQuery, url: finalOpenedUrl, videoId },
+        error: launchResult.error || {
+          code: 'YOUTUBE_LAUNCH_UNVERIFIED',
+          reason: 'تعذر التحقق من فتح رابط يوتيوب بصيغة https://.',
+          recoveryHint: 'تأكد من وجود متصفح افتراضي وحاول مرة أخرى.',
+        },
         query: cleanQuery,
-        url: videoUrl,
-        message: `فشل فتح يوتيوب في المتصفح: ${launchResult.error?.reason || launchResult.error}`,
+        url: finalOpenedUrl,
+        message: `فشل فتح يوتيوب في المتصفح: ${launchResult.error?.reason || 'تعذر التحقق من الرابط'}`,
       });
     }
 
@@ -321,16 +331,16 @@ export const playYoutubeVideo = tool({
       verified: true,
       state: directVideo ? 'playing' : 'search_opened',
       action: 'play_youtube_video',
-      details: { query: cleanQuery, videoId, url: videoUrl, directVideo, method: launchResult.method },
+      details: { query: cleanQuery, videoId, url: finalOpenedUrl, directVideo, method: launchResult.method },
       query: cleanQuery,
       videoId,
-      url: videoUrl,
+      url: finalOpenedUrl,
       directVideo,
       method: launchResult.method,
       pid: launchResult.pid || null,
       foreground: Boolean(launchResult.foreground),
       message: directVideo
-        ? `تم تشغيل فيديو يوتيوب في المقدمة: ${videoUrl}`
+        ? `تم تشغيل فيديو يوتيوب في المقدمة: ${finalOpenedUrl}`
         : `تم فتح نتائج بحث يوتيوب في المقدمة عن: "${cleanQuery}"`,
     });
   },
@@ -358,9 +368,6 @@ export const controlMediaPlayback = tool({
       .describe('شدة التغيير عند رفع أو خفض الصوت: slight (بسيطة), medium (متوسطة), high (عالية)'),
     repeat: z
       .number()
-      .int()
-      .min(1)
-      .max(20)
       .optional()
       .describe('عدد النبضات المتتالية (1 إلى 20)'),
   }),

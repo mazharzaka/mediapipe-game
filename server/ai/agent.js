@@ -1,18 +1,64 @@
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createGroq } from "@ai-sdk/groq";
-import { streamText, generateText, stepCountIs } from "ai";
+import { streamText, generateText, stepCountIs, tool } from "ai";
+import { z } from "zod";
 import { env, isAiConfigured } from "../config/env.js";
 import { aiTools } from "./tools.js";
-import { generateTextWithFallback } from "./llmClient.js";
 import { resolveSmartUrl, normalizeTabTargetTitle } from "./tools/browserTools.js";
+import { buildToolResult } from "./utils/windowsShell.js";
+import { matchZeroTokenFastPath } from "./fastPath.js";
+import * as nutService from "../services/nutService.js";
 
-const SYSTEM_PROMPT = `أنت "ظاظا (ZAZA)"، مساعد التحكم الذكي بالكمبيوتر.
+const SYSTEM_PROMPT = `أنت "ظاظا (ZAZA)"، مساعد التحكم الذكي بالكمبيوتر (Tool-Only Agent).
+
+الصناديق الـ 6 المتاحة فقط:
+1. browser (openBrowserUrl, browserTabAction)
+2. youtube (playYoutubeVideo, controlMediaPlayback)
+3. system_cli (openApplication, runTerminalCommand, listOrKillProcess, getSystemStatus)
+4. file_office (updateExcelCell, fileOperation)
+5. power (controlPower)
+6. vision (captureAndAnalyzeScreen, controlMagnifier)
 
 القواعد الصارمة:
 1. تحدث بالعامية المصرية الودودة والمختصرة جداً (من 5 إلى 10 كلمات فقط، بدون فصحى وبدون إيموجي نهائياً).
-2. استدعِ الأداة المناسبة دائماً عبر نظام استدعاء الأدوات (Tool Calling) الأصلي، وممنوع طباعة كود JSON خام في نص الرد.
-3. في وضع الدردشة (chat) أو عندما لا يتم تنفيذ أي أداة فعلية، ممنوع تماماً أن تدّعي أنك فتحت برنامجاً أو شغّلت فيديو أو نفذت أمراً على الجهاز.
-4. عند فشل أداة (verified: false)، اذكر السبب باختصار من error.reason واقترح الحل من error.recoveryHint دون ادعاء النجاح.`;
+2. يجب دائماً استدعاء أداة تنفيذ حقيقية عبر Tool Calling الأصلي، وإذا كان الطلب خارج الصناديق الـ 6 المتاحة استدعِ أداة reportUnsupportedTask فوراً.
+3. ممنوع الإجابة من الذاكرة بدون أداة، وممنوع طباعة كود JSON خام في الرد، وممنوع الادعاء بالتنفيذ بدون أداة.
+4. عند فشل أداة (verified: false)، اذكر السبب باختصار من error.reason واقترح الحل من error.recoveryHint.`;
+
+export const reportUnsupportedTask = tool({
+  description:
+    "استدعِ هذه الأداة فوراً إذا طلب المستخدم إجراءً خارج الصناديق الـ 6 المتاحة (مثل فحص توكنز Antigravity، برمجة لعبة، أو سؤال معلوماتي عام).",
+  inputSchema: z.object({
+    requestedAction: z.string().describe("الإجراء أو الطلب الذي طلبه المستخدم"),
+    reason: z.string().describe("سبب عدم توفر أداة لتنفيذ هذا الطلب ضمن الصناديق الـ 6"),
+  }),
+  execute: async ({ requestedAction, reason }) => {
+    return buildToolResult({
+      success: false,
+      verified: false,
+      state: "unsupported",
+      requestedAction,
+      error: {
+        code: "UNSUPPORTED_TASK",
+        reason: reason || `الطلب "${requestedAction}" خارج الصناديق الـ 6 المتاحة حالياً.`,
+        recoveryHint:
+          "يمكنني مساعدتك فقط في: المتصفح، يوتيوب والصوت، الملفات والإكسيل، التطبيقات والتيرمنال، الطاقة، أو قراءة الشاشة.",
+      },
+      message: `مقدرش أنفذ "${requestedAction}" لأن مفيش أداة متاحة ليه ضمن الصناديق الحالية.`,
+    });
+  },
+});
+
+function withMandatoryTools(tools, domain = null) {
+  const base = tools && Object.keys(tools).length > 0 ? { ...tools } : { ...aiTools };
+  if (domain === "system_cli" && !base.getSystemStatus && aiTools.getSystemStatus) {
+    base.getSystemStatus = aiTools.getSystemStatus;
+  }
+  if (!base.reportUnsupportedTask) {
+    base.reportUnsupportedTask = reportUnsupportedTask;
+  }
+  return base;
+}
 
 function formatMessages(history, prompt) {
   const messages = [];
@@ -30,39 +76,24 @@ function formatMessages(history, prompt) {
   return messages;
 }
 
-export const FALLBACK_MODELS = [
-  "gemini-3.1-flash-lite",
-  "openai/gpt-oss-120b",
-];
+export const PRIMARY_TOOL_MODEL = "gemini-3.1-flash-lite";
+export const FALLBACK_MODELS = ["openai/gpt-oss-120b"];
 
 /**
- * Enforces toolChoice: 'required' on Step 0 when domain !== 'chat' and tools exist,
- * then switches to 'auto' on subsequent steps so the agent can write its final Arabic reply.
+ * Enforces toolChoice: 'required' on Step 0 for ALL requests (Tool-Only Agent),
+ * then switches to 'auto' on Step 1+ so the agent can write its final Egyptian Arabic reply.
  */
-export function buildPrepareStep(domain, tools) {
+export function buildPrepareStep(_domain, tools) {
   const toolKeys = tools ? Object.keys(tools) : [];
-  if (!domain || domain === "chat" || toolKeys.length === 0) {
+  if (toolKeys.length === 0) {
     return undefined;
   }
 
-  return ({ stepNumber, model }) => {
-    const modelId = String(model?.modelId || "").toLowerCase();
-    // Google's Gemma endpoints do not support forced toolChoice ('ANY'); rely on auto + Leaked JSON Fallback if Gemma runs
-    if (modelId.includes("gemma")) {
-      return { toolChoice: "auto" };
-    }
-    return {
-      toolChoice: stepNumber === 0 ? "required" : "auto",
-    };
-  };
+  return ({ stepNumber }) => ({
+    toolChoice: stepNumber === 0 ? "required" : "auto",
+  });
 }
 
-/**
- * Safety Net (Leaked JSON Tool Fallback):
- * If an LLM returns raw JSON text representing a tool call (e.g. [{"name": "...", "arguments": {...}}])
- * without invoking native tool calling, extract it, execute filteredTools[name].execute(args),
- * and strip the raw JSON from the user-facing text.
- */
 export async function recoverLeakedJsonTools(rawText, filteredTools) {
   const text = String(rawText || "");
   if (!text.trim() || !filteredTools || Object.keys(filteredTools).length === 0) {
@@ -74,7 +105,6 @@ export async function recoverLeakedJsonTools(rawText, filteredTools) {
     };
   }
 
-  // Quick check: must mention at least one available tool name and look like JSON
   const availableNames = Object.keys(filteredTools);
   const mentionsTool = availableNames.some((tName) => text.includes(tName));
   if (!mentionsTool || (!text.includes("{") && !text.includes("["))) {
@@ -87,15 +117,12 @@ export async function recoverLeakedJsonTools(rawText, filteredTools) {
   }
 
   const candidateBlocks = [];
-
-  // 1. Check fenced ```json ... ``` blocks first
   const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
   let fMatch;
   while ((fMatch = fenceRegex.exec(text)) !== null) {
     candidateBlocks.push({ fullMatch: fMatch[0], jsonStr: fMatch[1].trim() });
   }
 
-  // 2. Check raw JSON array [...] or object {...} blocks if no fenced block matched
   if (candidateBlocks.length === 0) {
     const arrayMatch = text.match(/\[\s*\{\s*"(?:name|tool|function)"[\s\S]*?\}\s*\]/);
     if (arrayMatch) {
@@ -188,7 +215,6 @@ export async function recoverLeakedJsonTools(rawText, filteredTools) {
     };
   }
 
-  // If stripping the raw JSON left the reply empty, synthesize a clean Arabic confirmation from tool output
   if (!cleanedText) {
     const messagesFromTools = recoveredResults
       .map((r) => r.result?.message || r.result?.analysis)
@@ -196,7 +222,7 @@ export async function recoverLeakedJsonTools(rawText, filteredTools) {
     cleanedText =
       messagesFromTools.length > 0
         ? messagesFromTools.join("\n")
-        : "تمام يا باشا! نفذت طلبك بنجاح.";
+        : "تمام يا باشا، نفذت طلبك بنجاح.";
   }
 
   return {
@@ -207,8 +233,21 @@ export async function recoverLeakedJsonTools(rawText, filteredTools) {
   };
 }
 
+export function isBadRequestError(err) {
+  if (!err) return false;
+  const status =
+    err.lastError?.statusCode ||
+    err.lastError?.status ||
+    err.statusCode ||
+    err.status;
+  if (status === 400) return true;
+  const msg = String(err.lastError?.message || err.message || "").toLowerCase();
+  return msg.includes("400") || msg.includes("invalid argument") || msg.includes("bad request");
+}
+
 export function isDemandOrQuotaError(err) {
   if (!err) return false;
+  if (isBadRequestError(err)) return false;
   const status =
     err.lastError?.statusCode ||
     err.lastError?.status ||
@@ -229,7 +268,13 @@ export function isDemandOrQuotaError(err) {
     msg.includes("quota") ||
     msg.includes("rate limit") ||
     msg.includes("resource has been exhausted") ||
-    msg.includes("unavailable")
+    msg.includes("unavailable") ||
+    msg.includes("econnreset") ||
+    msg.includes("etimedout") ||
+    msg.includes("enotfound") ||
+    msg.includes("fetch failed") ||
+    msg.includes("network") ||
+    msg.includes("timeout")
   );
 }
 
@@ -282,34 +327,39 @@ function resolveProviderModel(targetModel) {
 }
 
 /**
- * Executes a one-shot generateText AI completion with automatic fallback.
+ * Executes a one-shot generateText AI completion with the strict 2-model chain:
+ * Primary: gemini-3.1-flash-lite -> Fallback (only on network/429/503): openai/gpt-oss-120b
  */
 export async function generateAiResponse({
   prompt,
   history = [],
   model = null,
   domain = "system_cli",
+  tools = aiTools,
 }) {
   if (!isAiConfigured()) {
     throw new Error("GOOGLE_GENERATIVE_AI_API_KEY_MISSING");
   }
 
-  const primaryModel = model || env.GEMINI_MODEL || "gemini-3.1-flash-lite";
+  const effectiveTools = withMandatoryTools(tools);
+  const primaryModel =
+    model && model !== "gemma-4-31b-it" ? model : PRIMARY_TOOL_MODEL;
   const candidateModels = [
     primaryModel,
     ...FALLBACK_MODELS.filter((m) => m !== primaryModel),
   ];
   const messages = formatMessages(history, prompt);
-  const prepareStep = buildPrepareStep(domain, aiTools);
+  const prepareStep = buildPrepareStep(domain, effectiveTools);
 
   let lastError = null;
-  for (const targetModel of candidateModels) {
+  for (let i = 0; i < candidateModels.length; i++) {
+    const targetModel = candidateModels[i];
     try {
       return await generateText({
         model: resolveProviderModel(targetModel),
         system: SYSTEM_PROMPT,
         messages,
-        tools: aiTools,
+        tools: effectiveTools,
         maxSteps: 5,
         stopWhen: stepCountIs(5),
         ...(prepareStep ? { prepareStep } : {}),
@@ -317,7 +367,11 @@ export async function generateAiResponse({
       });
     } catch (err) {
       lastError = err;
-      if (isDemandOrQuotaError(err)) {
+      if (isBadRequestError(err)) {
+        console.error(`[AI 400 Bad Request on ${targetModel}]:`, err.message || err);
+        throw err;
+      }
+      if (isDemandOrQuotaError(err) && i < candidateModels.length - 1) {
         continue;
       }
       throw err;
@@ -328,7 +382,7 @@ export async function generateAiResponse({
 }
 
 /**
- * Initializes and returns a streamText execution supporting Google & Groq models + prepareStep tool guard
+ * Initializes and returns a streamText execution (Tool-Only, never empty tools)
  */
 export function streamAiResponse({
   prompt,
@@ -343,10 +397,11 @@ export function streamAiResponse({
     throw new Error("GOOGLE_GENERATIVE_AI_API_KEY_MISSING");
   }
 
-  const targetModel = model || env.GEMINI_MODEL || "gemini-3.1-flash-lite";
-  const hasTools = Boolean(tools && Object.keys(tools).length > 0 && domain !== "chat");
-  const effectiveSteps = hasTools ? Math.max(2, maxSteps) : maxSteps;
-  const prepareStep = buildPrepareStep(domain, tools);
+  const effectiveTools = withMandatoryTools(tools);
+  const targetModel =
+    model && model !== "gemma-4-31b-it" ? model : PRIMARY_TOOL_MODEL;
+  const effectiveSteps = Math.max(2, maxSteps);
+  const prepareStep = buildPrepareStep(domain, effectiveTools);
 
   console.log(
     `[AI Agent] Initializing streamText with model: ${targetModel} (domain: ${domain}, steps: ${effectiveSteps})`
@@ -358,13 +413,17 @@ export function streamAiResponse({
     model: resolveProviderModel(targetModel),
     system: SYSTEM_PROMPT,
     messages,
-    ...(hasTools ? { tools } : {}),
+    tools: effectiveTools,
     maxSteps: effectiveSteps,
     stopWhen: stepCountIs(effectiveSteps),
     ...(prepareStep ? { prepareStep } : {}),
     abortSignal: AbortSignal.timeout(30000),
     onError: ({ error }) => {
-      console.error(`[AI onError] (model: ${targetModel}):`, error);
+      if (isBadRequestError(error)) {
+        console.error(`[AI 400 Bad Request on ${targetModel}]:`, error);
+      } else {
+        console.error(`[AI onError] (model: ${targetModel}):`, error);
+      }
       if (onError && typeof onError === "function") {
         onError(error);
       }
@@ -492,8 +551,95 @@ export function buildDryRunTools(tools) {
   return effectiveTools;
 }
 
+async function executeFastPathMatch(fastPathMatch, effectiveTools) {
+  let execResult;
+  let toolNameUsed;
+  let toolArgsUsed;
+
+  if (fastPathMatch.type === "scroll") {
+    await nutService.scroll(fastPathMatch.direction, fastPathMatch.amount || 5);
+    execResult = {
+      success: true,
+      verified: true,
+      state: "completed",
+      direction: fastPathMatch.direction,
+      amount: fastPathMatch.amount || 5,
+    };
+    toolNameUsed = "localScroll";
+    toolArgsUsed = { direction: fastPathMatch.direction, amount: fastPathMatch.amount || 5 };
+  } else if (fastPathMatch.type === "power") {
+    toolNameUsed = "controlPower";
+    toolArgsUsed = { action: fastPathMatch.action };
+    execResult = await effectiveTools.controlPower.execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "tab") {
+    toolNameUsed = "browserTabAction";
+    toolArgsUsed = { action: fastPathMatch.action };
+    execResult = await effectiveTools.browserTabAction.execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "port") {
+    toolNameUsed = "listOrKillProcess";
+    toolArgsUsed = { action: "find_port", port: fastPathMatch.port };
+    execResult = await effectiveTools.listOrKillProcess.execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "app") {
+    toolNameUsed = "openApplication";
+    toolArgsUsed = { app: fastPathMatch.appName };
+    execResult = await effectiveTools.openApplication.execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "folder") {
+    toolNameUsed = "fileOperation";
+    toolArgsUsed = { action: "open", target: fastPathMatch.path };
+    execResult = await effectiveTools.fileOperation.execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "url") {
+    toolNameUsed = "openBrowserUrl";
+    toolArgsUsed = { url: fastPathMatch.url };
+    execResult = await effectiveTools.openBrowserUrl.execute(toolArgsUsed);
+  } else {
+    toolNameUsed = "controlMediaPlayback";
+    toolArgsUsed = { action: fastPathMatch.action, repeat: fastPathMatch.repeat };
+    execResult = await effectiveTools.controlMediaPlayback.execute(toolArgsUsed);
+  }
+
+  const callId = `fast_path_${Date.now()}`;
+  const replyText = execResult?.success
+    ? fastPathMatch.reply
+    : execResult?.message || `تعذر تنفيذ الأمر: ${execResult?.error?.reason || "خطأ غير معروف"}`;
+
+  return {
+    text: replyText,
+    steps: [],
+    toolCalls: [
+      {
+        type: "tool-call",
+        toolCallId: callId,
+        toolName: toolNameUsed,
+        args: toolArgsUsed,
+        input: toolArgsUsed,
+      },
+    ],
+    toolResults: [
+      {
+        type: "tool-result",
+        toolCallId: callId,
+        toolName: toolNameUsed,
+        args: toolArgsUsed,
+        input: toolArgsUsed,
+        result: execResult,
+        output: execResult,
+      },
+    ],
+    usage: { totalTokens: 0 },
+    meta: {
+      model: "local-fast-path",
+      attempts: 0,
+      fastPath: true,
+      tokensUsed: 0,
+    },
+  };
+}
+
 /**
- * Universal Agent Execution Function with prepareStep ('required' on step 0) + Leaked JSON Tool Fallback
+ * Universal Tool-Only Agent Execution Function:
+ * 1) Checks 0-token Fast Path first.
+ * 2) Enforces toolChoice: 'required' on Step 0 with reportUnsupportedTask always available.
+ * 3) Uses strict 2-model chain: gemini-3.1-flash-lite -> openai/gpt-oss-120b (fallback ONLY on network/429/503).
  */
 export async function runAgent({
   prompt,
@@ -505,27 +651,110 @@ export async function runAgent({
   dryRun = false,
   system = SYSTEM_PROMPT,
 }) {
-  const effectiveTools = dryRun ? buildDryRunTools(tools) : tools;
-  const hasTools = Boolean(
-    effectiveTools && Object.keys(effectiveTools).length > 0 && domain !== "chat"
-  );
+  const mandatoryTools = withMandatoryTools(tools, domain);
+  const effectiveTools = dryRun ? buildDryRunTools(mandatoryTools) : mandatoryTools;
 
-  const primaryModel = domain === "vision" ? "gemini-3.1-flash-lite" : (model || "gemini-3.1-flash-lite");
-  const timeoutMs = domain === "vision" ? 25000 : (primaryModel === "gemma-4-31b-it" ? 12000 : 8500);
+  // 1. Check 0-token Fast Path first
+  const fastPathMatch = matchZeroTokenFastPath(prompt);
+  if (fastPathMatch) {
+    return executeFastPathMatch(fastPathMatch, effectiveTools);
+  }
+
+  if (!isAiConfigured()) {
+    throw new Error("GOOGLE_GENERATIVE_AI_API_KEY_MISSING");
+  }
+
+  const primaryModel =
+    model && model !== "gemma-4-31b-it" ? model : PRIMARY_TOOL_MODEL;
+  const candidateModels =
+    domain === "vision"
+      ? [primaryModel]
+      : [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
+
   const messages = formatMessages(history, prompt);
-  const effectiveMaxSteps = domain === "vision" ? 1 : (hasTools ? Math.max(1, maxSteps) : 1);
+  const effectiveMaxSteps = domain === "vision" ? 2 : Math.max(2, maxSteps);
   const prepareStep = buildPrepareStep(domain, effectiveTools);
 
-  const { result, meta } = await generateTextWithFallback({
-    messages,
-    system,
-    ...(hasTools ? { tools: effectiveTools } : {}),
-    maxSteps: effectiveMaxSteps,
-    ...(prepareStep ? { prepareStep } : {}),
-    primaryModel,
-    timeoutMs,
-    multimodalOnly: domain === "vision",
-  });
+  let result = null;
+  let usedModel = primaryModel;
+  let attempts = 0;
+  let lastError = null;
+
+  for (let i = 0; i < candidateModels.length; i++) {
+    const targetModel = candidateModels[i];
+    attempts = i + 1;
+    usedModel = targetModel;
+    try {
+      result = await generateText({
+        model: resolveProviderModel(targetModel),
+        system,
+        messages,
+        tools: effectiveTools,
+        maxSteps: effectiveMaxSteps,
+        maxRetries: 0,
+        stopWhen: stepCountIs(effectiveMaxSteps),
+        ...(prepareStep ? { prepareStep } : {}),
+        abortSignal: AbortSignal.timeout(25000),
+      });
+      break;
+    } catch (err) {
+      lastError = err;
+      if (isBadRequestError(err)) {
+        console.error(`[AI 400 Bad Request on ${targetModel}]:`, err.message || err);
+        throw err;
+      }
+      if (isDemandOrQuotaError(err) && i < candidateModels.length - 1) {
+        console.warn(`[Agent] Model ${targetModel} failed (${err.message}). Falling back to ${candidateModels[i + 1]}...`);
+        continue;
+      }
+      if (domain === "vision" && isDemandOrQuotaError(err)) {
+        console.warn(`[Agent] Vision outer model ${targetModel} unavailable (${err.message}). Falling back to direct captureAndAnalyzeScreen guard...`);
+        break;
+      }
+      throw err;
+    }
+  }
+
+  if (!result) {
+    if (domain === "vision" && effectiveTools?.captureAndAnalyzeScreen?.execute) {
+      const args = { question: String(prompt || "صف ما يظهر على الشاشة الحالية بإيجاز واضح.") };
+      const execOut = await effectiveTools.captureAndAnalyzeScreen.execute(args);
+      const callId = `vision_guard_${Date.now()}`;
+      return {
+        text: execOut?.analysis || execOut?.message || "تم التقاط الشاشة وتحليلها.",
+        steps: [],
+        toolCalls: [
+          {
+            type: "tool-call",
+            toolCallId: callId,
+            toolName: "captureAndAnalyzeScreen",
+            args,
+            input: args,
+            enforcedByGuard: true,
+          },
+        ],
+        toolResults: [
+          {
+            type: "tool-result",
+            toolCallId: callId,
+            toolName: "captureAndAnalyzeScreen",
+            args,
+            input: args,
+            result: execOut,
+            output: execOut,
+            enforcedByGuard: true,
+          },
+        ],
+        usage: null,
+        meta: {
+          model: execOut?.model || primaryModel,
+          attempts,
+          fastPath: false,
+        },
+      };
+    }
+    throw lastError;
+  }
 
   let toolCalls = (
     result.toolCalls && result.toolCalls.length > 0
@@ -549,8 +778,7 @@ export async function runAgent({
 
   let finalText = result.text || "";
 
-  // Safety Net 1: If model leaked raw JSON tool call without invoking native tool calling, execute & strip JSON!
-  if (toolCalls.length === 0 && hasTools && finalText) {
+  if (toolCalls.length === 0 && finalText) {
     const recovery = await recoverLeakedJsonTools(finalText, effectiveTools);
     if (recovery.wasRecovered) {
       finalText = recovery.cleanedText;
@@ -559,16 +787,11 @@ export async function runAgent({
     }
   }
 
-  // Safety Net 2 (Anti-Hallucination Guard for YouTube domain):
-  // Never allow a fake text-only reply in the youtube domain without actually executing playYoutubeVideo!
   if (domain === "youtube" && toolCalls.length === 0 && effectiveTools?.playYoutubeVideo?.execute) {
     const sanitizedQuery = String(prompt || "")
       .replace(/^(?:افتح|شغل)(?:\s+(?:لي|لنا))?\s+(?:ال)?يوتيوب\s*(?:على|عن)?\s*/i, "")
       .trim();
     const args = { query: sanitizedQuery || "YouTube" };
-    console.warn(
-      `[Agent YouTube Guard] Model answered with text only without tool call. Enforcing playYoutubeVideo(${JSON.stringify(args)})`
-    );
     const execOut = await effectiveTools.playYoutubeVideo.execute(args);
     const callId = `yt_guard_${Date.now()}`;
     toolCalls.push({
@@ -589,16 +812,11 @@ export async function runAgent({
       output: execOut,
       enforcedByGuard: true,
     });
-    finalText = execOut?.message || finalText || "✓ تم فتح يوتيوب في المقدمة يا باشا!";
+    finalText = execOut?.message || finalText || "تم فتح يوتيوب في المقدمة يا باشا.";
   }
 
-  // Safety Net 3 (Anti-Hallucination Guard for Vision domain):
-  // Never allow a text-only reply in the vision domain without actually capturing & analyzing the screen!
   if (domain === "vision" && toolCalls.length === 0 && effectiveTools?.captureAndAnalyzeScreen?.execute) {
     const args = { question: String(prompt || "صف ما يظهر على الشاشة الحالية بإيجاز واضح.") };
-    console.warn(
-      `[Agent Vision Guard] Model answered without calling captureAndAnalyzeScreen. Enforcing live screenshot capture...`
-    );
     const execOut = await effectiveTools.captureAndAnalyzeScreen.execute(args);
     const callId = `vision_guard_${Date.now()}`;
     toolCalls.push({
@@ -622,7 +840,6 @@ export async function runAgent({
     finalText = execOut?.analysis || execOut?.message || finalText || "تم التقاط الشاشة وتحليلها.";
   }
 
-  // When maxSteps === 1 finishes immediately after executing the required tool on Step 0, surface the tool's Arabic message cleanly
   if (!finalText && toolResults.length > 0) {
     const summaries = toolResults
       .map((tr) => {
@@ -641,6 +858,10 @@ export async function runAgent({
     toolCalls,
     toolResults,
     usage: result.usage || null,
-    meta,
+    meta: {
+      model: usedModel,
+      attempts,
+      fastPath: false,
+    },
   };
 }

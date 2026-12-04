@@ -1,6 +1,7 @@
 import { tool } from 'ai';
 import { z } from 'zod';
 import { getSystemStatus } from '../services/systemService.js';
+import { buildToolResult } from './utils/windowsShell.js';
 import { controlMagnifier } from '../tools/relaxTools.js';
 import { openApplication, runTerminalCommand, listOrKillProcess } from './tools/systemCliTools.js';
 import { controlPower } from './tools/powerTools.js';
@@ -17,7 +18,12 @@ export const getSystemStatusTool = tool({
   inputSchema: z.object({}),
   execute: async () => {
     const status = getSystemStatus();
-    return { success: true, status };
+    return buildToolResult({
+      success: true,
+      verified: true,
+      state: 'completed',
+      status,
+    });
   },
 });
 

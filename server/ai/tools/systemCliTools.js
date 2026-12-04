@@ -204,7 +204,7 @@ export const runTerminalCommand = tool({
   description:
     'تنفيذ أوامر التيرمنال والـ CLI في مجلد محدد مع مهلة 15 ثانية، واسترجاع مخرجات stdout و stderr بدقة لتحليلها واكتشاف الأخطاء. للأوامر المستمرة مثل npm run dev يفتحها في نافذة مستقلة.',
   inputSchema: z.object({
-    command: z.string().min(1).describe('أمر التيرمنال المراد تنفيذه (مثل: dir, node -v, git status, npm run dev, netstat -ano)'),
+    command: z.string().describe('أمر التيرمنال المراد تنفيذه (مثل: dir, node -v, git status, npm run dev, netstat -ano)'),
     cwd: z.string().optional().describe('مجلد العمل المطلوب لتنفيذه فيه (افتراضياً مجلد المشروع الحالي)'),
     isLongRunning: z
       .boolean()
@@ -370,34 +370,36 @@ export const runTerminalCommand = tool({
 export const listOrKillProcess = tool({
   description:
     'فحص العمليات الجارية على النظام أو معرفة ما يعمل على بورت معين أو إغلاق تطبيق/عملية: list لعرض العمليات (مع processName اختياري)، find_port لمعرفة ما يعمل على بورت محدد (يتطلب port من 1 إلى 65535)، kill لإنهاء عملية عبر pid أو processName (يتطلب تأكيد المستخدم).',
-  inputSchema: z.discriminatedUnion('action', [
-    z.strictObject({
-      action: z.literal('list').describe('عرض قائمة العمليات الجارية'),
-      processName: z.string().min(1).optional().describe('اسم البرنامج لتصفية القائمة مثل node.exe (اختياري)'),
-    }),
-    z.strictObject({
-      action: z.literal('find_port').describe('معرفة العملية التي تستخدم بورت معين'),
-      port: z.number().int().min(1).max(65535).describe('رقم المنفذ (البورت) الصحيح من 1 إلى 65535 (مثل: 3000, 5173)'),
-    }),
-    z.strictObject({
-      action: z.literal('kill').describe('إنهاء عملية أو برنامج قيد التشغيل (يتطلب تأكيد المستخدم)'),
-      pid: z.number().int().positive().optional().describe('معرف العملية (PID) لإنهائها بدقة'),
-      processName: z.string().min(1).optional().describe('اسم البرنامج مثل node.exe أو Code.exe لإنهائه'),
-    }),
-  ]),
+  inputSchema: z.object({
+    action: z
+      .enum(['list', 'find_port', 'kill'])
+      .describe('نوع الإجراء: list لعرض العمليات، find_port لمعرفة ما يعمل على بورت معين، kill لإغلاق عملية'),
+    port: z
+      .number()
+      .optional()
+      .describe('رقم المنفذ (البورت) الصحيح من 1 إلى 65535 (مطلوب عند find_port، مثل: 3000, 5173)'),
+    processName: z
+      .string()
+      .optional()
+      .describe('اسم البرنامج مثل node.exe أو Code.exe للبحث أو الإغلاق'),
+    pid: z
+      .number()
+      .optional()
+      .describe('معرف العملية (PID) لإنهائها بدقة عند اختيار kill'),
+  }),
   execute: async ({ action, port, processName, pid }, { serverConfirmed = false } = {}) => {
     if (action === 'find_port') {
-      if (!port) {
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
         return buildToolResult({
           success: false,
           verified: false,
           state: 'invalid_input',
           error: {
-            code: 'MISSING_PORT',
-            reason: 'يجب تحديد رقم البورت (port) للبحث عنه.',
+            code: 'INVALID_PORT',
+            reason: 'يجب تحديد رقم بورت صحيح بين 1 و 65535.',
             recoveryHint: 'مرّر رقم بورت صحيحاً بين 1 و 65535.',
           },
-          message: 'يجب تحديد رقم البورت للبحث عنه.',
+          message: 'يجب تحديد رقم البورت الصحيح للبحث عنه.',
         });
       }
       return new Promise((resolve) => {

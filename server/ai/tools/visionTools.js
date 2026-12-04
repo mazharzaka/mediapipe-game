@@ -25,7 +25,6 @@ export const captureAndAnalyzeScreen = tool({
     question: z
       .string()
       .optional()
-      .default('صف باختصار ووضوح ما يظهر حالياً على شاشة الكمبيوتر باللغة العربية.')
       .describe('سؤال المستخدم أو العنصر المكاني المطلوب تحديده على الشاشة الحالية (مثال: "إنت شايف إيه دلوقتي" أو "حدد أول فيديو على اليمين")'),
   }),
   execute: async ({ question }) => {

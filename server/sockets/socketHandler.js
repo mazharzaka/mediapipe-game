@@ -321,6 +321,10 @@ export function setupSocketHandler(io) {
           execResult = await aiTools.openApplication.execute({ app: fastPathMatch.appName });
           toolNameUsed = "openApplication";
           toolArgsUsed = { app: fastPathMatch.appName };
+        } else if (fastPathMatch.type === "folder") {
+          execResult = await aiTools.fileOperation.execute({ action: "open", target: fastPathMatch.path });
+          toolNameUsed = "fileOperation";
+          toolArgsUsed = { action: "open", target: fastPathMatch.path };
         } else if (fastPathMatch.type === "url") {
           execResult = await aiTools.openBrowserUrl.execute({ url: fastPathMatch.url });
           toolNameUsed = "openBrowserUrl";

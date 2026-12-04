@@ -85,14 +85,12 @@ export const openBrowserUrl = tool({
   inputSchema: z.object({
     url: z
       .string()
-      .min(1)
       .describe(
         'رابط الموقع (مثل https://www.linkedin.com/in/me/ لبروفايل لينكد إن، https://github.com، https://chatgpt.com) أو اسم الموقع أو جملة البحث'
       ),
     incognito: z
       .boolean()
       .optional()
-      .default(false)
       .describe('ضع true لفتح الموقع في وضع التصفح الخفي (Incognito Mode)'),
   }),
   execute: async ({ url, incognito = false }) => {
