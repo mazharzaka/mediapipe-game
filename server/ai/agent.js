@@ -1,3 +1,4 @@
+import { spawn } from "child_process";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createGroq } from "@ai-sdk/groq";
 import { streamText, generateText, stepCountIs, tool } from "ai";
@@ -6,31 +7,20 @@ import { env, isAiConfigured } from "../config/env.js";
 import { aiTools } from "./tools.js";
 import { resolveSmartUrl, normalizeTabTargetTitle } from "./tools/browserTools.js";
 import { buildToolResult } from "./utils/windowsShell.js";
-import { matchZeroTokenFastPath } from "./fastPath.js";
+import { matchZeroTokenFastPath, tryFastPath } from "./fastPath.js";
+import { routeSemantic } from "./semanticRouter.js";
 import * as nutService from "../services/nutService.js";
 
-const SYSTEM_PROMPT = `أنت "ظاظا (ZAZA)"، مساعد التحكم الذكي بالكمبيوتر (Tool-Only Agent).
-
-الصناديق الـ 6 المتاحة فقط:
-1. browser (openBrowserUrl, browserTabAction)
-2. youtube (playYoutubeVideo, controlMediaPlayback)
-3. system_cli (openApplication, runTerminalCommand, listOrKillProcess, getSystemStatus)
-4. file_office (updateExcelCell, fileOperation)
-5. power (controlPower)
-6. vision (captureAndAnalyzeScreen, controlMagnifier)
-
-القواعد الصارمة:
-1. تحدث بالعامية المصرية الودودة والمختصرة جداً (من 5 إلى 10 كلمات فقط، بدون فصحى وبدون إيموجي نهائياً).
-2. يجب دائماً استدعاء أداة تنفيذ حقيقية عبر Tool Calling الأصلي، وإذا كان الطلب خارج الصناديق الـ 6 المتاحة استدعِ أداة reportUnsupportedTask فوراً.
-3. ممنوع الإجابة من الذاكرة بدون أداة، وممنوع طباعة كود JSON خام في الرد، وممنوع الادعاء بالتنفيذ بدون أداة.
-4. عند فشل أداة (verified: false)، اذكر السبب باختصار من error.reason واقترح الحل من error.recoveryHint.`;
+const SYSTEM_PROMPT = `أنت "ظاظا"، مساعد تحكم بالكمبيوتر (Tool-Only).
+رد بالعامية المصرية المختصرة (5-10 كلمات، بلا إيموجي).
+نفّذ دائماً بأداة مناسبة (للرامات وحالة الجهاز استخدم getSystemStatus فقط)، أو استدعِ reportUnsupportedTask للطلبات الخارجة عن الأدوات.`;
 
 export const reportUnsupportedTask = tool({
   description:
-    "استدعِ هذه الأداة فوراً إذا طلب المستخدم إجراءً خارج الصناديق الـ 6 المتاحة (مثل فحص توكنز Antigravity، برمجة لعبة، أو سؤال معلوماتي عام).",
+    "استدعِ هذه الأداة للطلبات الخارجة عن الأدوات المتاحة (مثل فحص توكنز Antigravity، برمجة لعبة، أو سؤال معلوماتي عام).",
   inputSchema: z.object({
-    requestedAction: z.string().describe("الإجراء أو الطلب الذي طلبه المستخدم"),
-    reason: z.string().describe("سبب عدم توفر أداة لتنفيذ هذا الطلب ضمن الصناديق الـ 6"),
+    requestedAction: z.string().describe("الطلب"),
+    reason: z.string().describe("السبب"),
   }),
   execute: async ({ requestedAction, reason }) => {
     return buildToolResult({
@@ -49,6 +39,24 @@ export const reportUnsupportedTask = tool({
   },
 });
 
+function compactToolDescriptions(tools) {
+  const compacted = {};
+  for (const [name, toolObj] of Object.entries(tools || {})) {
+    if (!toolObj) continue;
+    const desc = String(toolObj.description || "");
+    const firstSentence = desc.split(/[.。\n]/)[0].trim();
+    const shortDesc =
+      firstSentence.length > 0 && firstSentence.length <= 180
+        ? firstSentence
+        : desc.slice(0, 180).trim();
+    compacted[name] = {
+      ...toolObj,
+      description: shortDesc || name,
+    };
+  }
+  return compacted;
+}
+
 function withMandatoryTools(tools, domain = null) {
   const base = tools && Object.keys(tools).length > 0 ? { ...tools } : { ...aiTools };
   if (domain === "system_cli" && !base.getSystemStatus && aiTools.getSystemStatus) {
@@ -57,7 +65,7 @@ function withMandatoryTools(tools, domain = null) {
   if (!base.reportUnsupportedTask) {
     base.reportUnsupportedTask = reportUnsupportedTask;
   }
-  return base;
+  return compactToolDescriptions(base);
 }
 
 function formatMessages(history, prompt) {
@@ -78,11 +86,174 @@ function formatMessages(history, prompt) {
 
 export const PRIMARY_TOOL_MODEL = "gemini-3.1-flash-lite";
 export const FALLBACK_MODELS = ["openai/gpt-oss-120b"];
+export const PRIMARY_TIMEOUT_MS = 4500;
+export const FALLBACK_TIMEOUT_MS = 25000;
+export const CIRCUIT_COOLDOWN_MS = 60000;
+
+let primaryCircuitOpenUntil = 0;
+
+export function isPrimaryCircuitOpen() {
+  return Date.now() < primaryCircuitOpenUntil;
+}
+
+export function tripPrimaryCircuit(reason = "") {
+  primaryCircuitOpenUntil = Date.now() + CIRCUIT_COOLDOWN_MS;
+  console.warn(
+    `[CircuitBreaker] Tripped for ${PRIMARY_TOOL_MODEL} (cooldown 60s). Reason: ${reason}`
+  );
+}
 
 /**
  * Enforces toolChoice: 'required' on Step 0 for ALL requests (Tool-Only Agent),
  * then switches to 'auto' on Step 1+ so the agent can write its final Egyptian Arabic reply.
  */
+export const DIRECT_ACTION_TOOLS = new Set([
+  "openBrowserUrl",
+  "playYoutubeVideo",
+  "openApplication",
+  "controlMediaPlayback",
+  "browserTabAction",
+  "controlPower",
+]);
+
+function pickRandom(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+export function formatDirectActionReply(toolCalls = [], toolResults = []) {
+  const firstCall = toolCalls[0];
+  if (!firstCall) return "تمام يا باشا، نفذت طلبك.";
+
+  const toolName = firstCall.toolName;
+  const args = firstCall.args || firstCall.input || {};
+  const out = toolResults[0]?.result ?? toolResults[0]?.output ?? {};
+
+  if (toolName === "playYoutubeVideo") {
+    const label = args.query || out.title || "الفيديو";
+    return pickRandom([
+      `شغّلتلك "${label}" على يوتيوب يا ريس`,
+      `أيوه يا هندسة، "${label}" شغال معاك دلوقتي`,
+      `تمام يا باشا، فتحتلك "${label}" حالاً`,
+      `عيوني ليك، شغّلتلك "${label}" على يوتيوب`,
+      `حاضر يا كبير، "${label}" بدأ يشتغل`,
+    ]);
+  }
+
+  if (toolName === "openBrowserUrl") {
+    const rawUrl = String(args.url || out.url || "");
+    const isGoogleSearch = rawUrl.includes("google.com/search") || !rawUrl.startsWith("http");
+    const target = isGoogleSearch ? "البحث على جوجل" : "الموقع";
+    return pickRandom([
+      `فتحتلك ${target} يا هندسة`,
+      `أيوه يا ريس، الصفحة قدامك دلوقتي`,
+      `تمام يا باشا، فتحتلك جوجل حالاً`,
+      `عيوني ليك، جاري عرض النتيجة`,
+      `حاضر يا كبير، فتحتلك ${target}`,
+    ]);
+  }
+
+  if (toolName === "openApplication") {
+    const app = args.app || out.app || "البرنامج";
+    return pickRandom([
+      `فتحتلك ${app} يا ريس`,
+      `أيوه يا هندسة، ${app} فتح معاك دلوقتي`,
+      `تمام يا باشا، شغّلتلك ${app} حالاً`,
+      `عيوني ليك، ${app} جاهز قدامك`,
+      `حاضر يا كبير، فتحتلك ${app}`,
+    ]);
+  }
+
+  if (toolName === "controlMediaPlayback") {
+    const action = args.action || out.action;
+    if (action === "volume_up") {
+      return pickRandom([
+        "علّيتلك الصوت يا ريس",
+        "تمام يا هندسة، رفعت الصوت شوية",
+        "عيوني ليك، الصوت أعلى دلوقتي",
+        "حاضر يا باشا، زوّدتلك الصوت",
+        "أيوه يا كبير، علّيت الصوت",
+      ]);
+    }
+    if (action === "volume_down") {
+      return pickRandom([
+        "وطّيتلك الصوت يا ريس",
+        "تمام يا هندسة، قللت الصوت شوية",
+        "عيوني ليك، الصوت أهدى دلوقتي",
+        "حاضر يا باشا، نزّلتلك الصوت",
+        "أيوه يا كبير، وطّيت الصوت",
+      ]);
+    }
+    if (action === "mute") {
+      return pickRandom([
+        "كتمتلك الصوت يا ريس",
+        "تمام يا هندسة، عملت ميوت",
+        "عيوني ليك، الصوت مكتوم دلوقتي",
+        "حاضر يا باشا، قفلت الصوت",
+        "أيوه يا كبير، كتمت الصوت",
+      ]);
+    }
+    return pickRandom([
+      "نفذتلك أمر الميديا يا ريس",
+      "تمام يا هندسة، ظبطتلك التشغيل",
+      "عيوني ليك، تم تنفيذ الأمر",
+      "حاضر يا باشا، الميديا تمام دلوقتي",
+      "أيوه يا كبير، خلصتلك طلبك",
+    ]);
+  }
+
+  if (toolName === "browserTabAction") {
+    const target = args.targetTitle ? ` (${args.targetTitle})` : "";
+    return pickRandom([
+      `ظبطتلك التاب${target} يا ريس`,
+      `تمام يا هندسة، نفذت أمر التبويب${target}`,
+      `عيوني ليك، التاب${target} اتنفذ حالاً`,
+      `حاضر يا باشا، خلصتلك موضوع التاب`,
+      `أيوه يا كبير، التبويب تمام دلوقتي`,
+    ]);
+  }
+
+  if (toolName === "controlPower") {
+    return pickRandom([
+      "نفذتلك أمر الطاقة يا ريس",
+      "تمام يا هندسة، تم تنفيذ أمر الجهاز",
+      "عيوني ليك، جاري تنفيذ أمر الطاقة",
+      "حاضر يا باشا، الأمر اتنفذ",
+      "أيوه يا كبير، تم المطلوب",
+    ]);
+  }
+
+  return pickRandom([
+    "تمام يا باشا، نفذت طلبك",
+    "عيوني ليك يا هندسة، كله تمام",
+    "حاضر يا ريس، خلصتلك الطلب",
+    "أيوه يا كبير، اتنفذ بنجاح",
+    "تمام، الأمر شغال معاك دلوقتي",
+  ]);
+}
+
+function buildSmartStopWhen(maxSteps) {
+  return ({ steps }) => {
+    if (!Array.isArray(steps) || steps.length === 0) return false;
+    if (steps.length >= maxSteps) return true;
+
+    if (steps.length === 1) {
+      const step0 = steps[0];
+      const calls = step0?.toolCalls || [];
+      const results = step0?.toolResults || [];
+      if (calls.length > 0 && results.length === calls.length) {
+        const allDirectAndSucceeded = calls.every((tc, idx) => {
+          if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
+          const out = results[idx]?.output ?? results[idx]?.result;
+          return out && out.success !== false && !out.error;
+        });
+        if (allDirectAndSucceeded) return true;
+      }
+    }
+
+    return false;
+  };
+}
+
 export function buildPrepareStep(_domain, tools) {
   const toolKeys = tools ? Object.keys(tools) : [];
   if (toolKeys.length === 0) {
@@ -160,12 +331,12 @@ export async function recoverLeakedJsonTools(rawText, filteredTools) {
         const parsedArgs =
           typeof rawArgs === "string"
             ? (() => {
-                try {
-                  return JSON.parse(rawArgs);
-                } catch {
-                  return {};
-                }
-              })()
+              try {
+                return JSON.parse(rawArgs);
+              } catch {
+                return {};
+              }
+            })()
             : rawArgs || {};
 
         if (toolName && filteredTools[toolName]?.execute) {
@@ -248,6 +419,7 @@ export function isBadRequestError(err) {
 export function isDemandOrQuotaError(err) {
   if (!err) return false;
   if (isBadRequestError(err)) return false;
+  if (err.name === "TimeoutError" || err.name === "AbortError") return true;
   const status =
     err.lastError?.statusCode ||
     err.lastError?.status ||
@@ -344,16 +516,20 @@ export async function generateAiResponse({
   const effectiveTools = withMandatoryTools(tools);
   const primaryModel =
     model && model !== "gemma-4-31b-it" ? model : PRIMARY_TOOL_MODEL;
-  const candidateModels = [
-    primaryModel,
-    ...FALLBACK_MODELS.filter((m) => m !== primaryModel),
-  ];
+  const skipPrimary = primaryModel === PRIMARY_TOOL_MODEL && isPrimaryCircuitOpen();
+  const candidateModels = skipPrimary
+    ? [...FALLBACK_MODELS]
+    : [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
   const messages = formatMessages(history, prompt);
   const prepareStep = buildPrepareStep(domain, effectiveTools);
 
   let lastError = null;
   for (let i = 0; i < candidateModels.length; i++) {
     const targetModel = candidateModels[i];
+    const timeoutMs =
+      domain === "vision" || targetModel !== PRIMARY_TOOL_MODEL
+        ? FALLBACK_TIMEOUT_MS
+        : PRIMARY_TIMEOUT_MS;
     try {
       return await generateText({
         model: resolveProviderModel(targetModel),
@@ -361,9 +537,10 @@ export async function generateAiResponse({
         messages,
         tools: effectiveTools,
         maxSteps: 5,
+        maxRetries: 0,
         stopWhen: stepCountIs(5),
         ...(prepareStep ? { prepareStep } : {}),
-        abortSignal: AbortSignal.timeout(30000),
+        abortSignal: AbortSignal.timeout(timeoutMs),
       });
     } catch (err) {
       lastError = err;
@@ -371,8 +548,13 @@ export async function generateAiResponse({
         console.error(`[AI 400 Bad Request on ${targetModel}]:`, err.message || err);
         throw err;
       }
-      if (isDemandOrQuotaError(err) && i < candidateModels.length - 1) {
-        continue;
+      if (isDemandOrQuotaError(err)) {
+        if (targetModel === PRIMARY_TOOL_MODEL) {
+          tripPrimaryCircuit(err.message || err.name);
+        }
+        if (i < candidateModels.length - 1) {
+          continue;
+        }
       }
       throw err;
     }
@@ -381,8 +563,33 @@ export async function generateAiResponse({
   throw lastError;
 }
 
+const GREETING_REPLIES = [
+  "أهلاً بيك يا ريس، أؤمرني!",
+  "إزيك يا هندسة، تحت أمرك!",
+  "أهلاً يا باشا، معاك ظاظا، عايزني أعمل إيه؟",
+  "ألو يا كبير، سامعك كويس، قولّي طلبك.",
+  "وعليكم السلام يا باشا، إزاي أقدر أساعدك؟",
+];
+
+export function matchGreetingFastPath(rawPrompt) {
+  if (!rawPrompt || typeof rawPrompt !== "string") return null;
+  const norm = rawPrompt
+    .replace(/[\u064B-\u065F\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/[ة]/g, "ه")
+    .replace(/[؟?!.,،]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  if (!norm) return null;
+  if (/^(?:الو|ازيك(?:\s+عامل\s+ايه)?|سلام\s+عليكم|السلام\s+عليكم|يا\s*ظاظا|ظاظا|تست|test|hello|hi)$/i.test(norm)) {
+    return pickRandom(GREETING_REPLIES);
+  }
+  return null;
+}
+
 /**
- * Initializes and returns a streamText execution (Tool-Only, never empty tools)
+ * Initializes and returns a streamText-compatible execution (0-token Greeting + FastPath + Top-3 Semantic Router + 1-step Direct Actions)
  */
 export function streamAiResponse({
   prompt,
@@ -393,42 +600,157 @@ export function streamAiResponse({
   maxSteps = 5,
   domain = "system_cli",
 }) {
-  if (!isAiConfigured()) {
-    throw new Error("GOOGLE_GENERATIVE_AI_API_KEY_MISSING");
+  const fullStream = (async function* () {
+    // 1. 0-token Greeting Filter
+    const greetingReply = matchGreetingFastPath(prompt);
+    if (greetingReply) {
+      yield { type: "text-delta", text: greetingReply };
+      return;
+    }
+
+    // 2. 0-token FastPath
+    const fastPathMatch = tryFastPath(prompt);
+    if (fastPathMatch) {
+      const fastRes = await executeFastPathMatch(fastPathMatch, tools || aiTools, false);
+      const tc = fastRes.toolCalls?.[0];
+      const tr = fastRes.toolResults?.[0];
+      if (tc) {
+        yield { type: "tool-call", toolName: tc.toolName, args: tc.args, input: tc.input };
+      }
+      if (tr) {
+        yield { type: "tool-result", toolName: tr.toolName, args: tr.args, input: tr.input, result: tr.result, output: tr.output };
+      }
+      if (fastRes.text) {
+        yield { type: "text-delta", text: fastRes.text };
+      }
+      return;
+    }
+
+    if (!isAiConfigured()) {
+      const err = new Error("GOOGLE_GENERATIVE_AI_API_KEY_MISSING");
+      if (onError) onError(err);
+      return;
+    }
+
+    // 3. Semantic Router: Top-3 tools + reportUnsupportedTask, capped history (last 2 messages)
+    let routedTools = tools || aiTools;
+    if (Object.keys(routedTools).length > 3) {
+      const routed = await routeSemantic(prompt, routedTools, 3);
+      if (routed && routed.topToolNames.length > 0) {
+        routedTools = routed.tools;
+      }
+    }
+
+          const effectiveTools = withMandatoryTools(routedTools, domain);
+          const isChatOnly = domain === "chat";
+          const effectiveSteps = Math.max(2, maxSteps);
+          const prepareStep = isChatOnly ? undefined : buildPrepareStep(domain, effectiveTools);
+          const recentHistory = Array.isArray(history) ? history.slice(-2) : [];
+          const messages = formatMessages(recentHistory, prompt);
+
+          const primaryModel =
+            model && model !== "gemma-4-31b-it" ? model : PRIMARY_TOOL_MODEL;
+          const skipPrimary =
+            domain !== "vision" &&
+            primaryModel === PRIMARY_TOOL_MODEL &&
+            isPrimaryCircuitOpen();
+          const candidateModels =
+            domain === "vision"
+              ? [primaryModel]
+              : skipPrimary
+                ? [...FALLBACK_MODELS]
+                : [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
+
+          for (let i = 0; i < candidateModels.length; i++) {
+            const targetModel = candidateModels[i];
+            const timeoutMs =
+              domain === "vision" || targetModel !== PRIMARY_TOOL_MODEL
+                ? FALLBACK_TIMEOUT_MS
+                : PRIMARY_TIMEOUT_MS;
+
+            console.log(
+              `[AI Agent] Initializing streamText with model: ${targetModel} (domain: ${domain}, steps: ${effectiveSteps}, tools: ${Object.keys(effectiveTools).length})`
+            );
+
+            let streamError = null;
+            const streamRes = streamText({
+              model: resolveProviderModel(targetModel),
+              system: SYSTEM_PROMPT,
+              messages,
+              tools: effectiveTools,
+              maxSteps: effectiveSteps,
+              maxRetries: 0,
+              stopWhen: buildSmartStopWhen(effectiveSteps),
+              ...(prepareStep ? { prepareStep } : {}),
+              abortSignal: AbortSignal.timeout(timeoutMs),
+              onError: ({ error }) => {
+                streamError = error;
+              },
+            });
+
+            let receivedText = false;
+            const collectedCalls = [];
+            const collectedResults = [];
+
+            try {
+              for await (const part of streamRes.fullStream) {
+                if (part.type === "error") {
+                  streamError = part.error || streamError;
+                  break;
+                }
+                if (part.type === "text-delta") {
+                  const chunk = part.text || part.textDelta || part.delta || "";
+                  if (chunk) receivedText = true;
+                } else if (part.type === "tool-call") {
+                  collectedCalls.push(part);
+                } else if (part.type === "tool-result") {
+                  collectedResults.push(part);
+                }
+                yield part;
+              }
+
+              if (streamError) {
+                throw streamError;
+              }
+
+              // If 1-step DIRECT_ACTION_TOOLS stopped early with no text, emit random Egyptian reply
+              if (!receivedText && collectedCalls.length > 0) {
+                const allDirectSucceeded = collectedCalls.every((tc, idx) => {
+                  if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
+                  const out = collectedResults[idx]?.result ?? collectedResults[idx]?.output;
+                  return out && out.success !== false && !out.error;
+                });
+                if (allDirectSucceeded) {
+            yield {
+                    type: "text-delta",
+                      text: formatDirectActionReply(collectedCalls, collectedResults),
+            };
+                }
+              }
+              return;
+            } catch (err) {
+              if (isBadRequestError(err)) {
+                console.error(`[AI 400 Bad Request on ${targetModel}]:`, err.message || err);
+                if (onError) onError(err);
+                return;
+              }
+              if (isDemandOrQuotaError(err)) {
+                if (targetModel === PRIMARY_TOOL_MODEL) {
+                  tripPrimaryCircuit(err.message || err.name);
+                }
+                if (i < candidateModels.length - 1 && collectedCalls.length === 0) {
+                  console.warn(`[AI Stream] Model ${targetModel} failed (${err.message || err.name}). Falling back to ${candidateModels[i + 1]}...`);
+                  continue;
+                }
+              }
+              console.error(`[AI onError] (model: ${targetModel}):`, err);
+              if (onError) onError(err);
+              return;
+            }
   }
+  }) ();
 
-  const effectiveTools = withMandatoryTools(tools);
-  const targetModel =
-    model && model !== "gemma-4-31b-it" ? model : PRIMARY_TOOL_MODEL;
-  const effectiveSteps = Math.max(2, maxSteps);
-  const prepareStep = buildPrepareStep(domain, effectiveTools);
-
-  console.log(
-    `[AI Agent] Initializing streamText with model: ${targetModel} (domain: ${domain}, steps: ${effectiveSteps})`
-  );
-
-  const messages = formatMessages(history, prompt);
-
-  return streamText({
-    model: resolveProviderModel(targetModel),
-    system: SYSTEM_PROMPT,
-    messages,
-    tools: effectiveTools,
-    maxSteps: effectiveSteps,
-    stopWhen: stepCountIs(effectiveSteps),
-    ...(prepareStep ? { prepareStep } : {}),
-    abortSignal: AbortSignal.timeout(30000),
-    onError: ({ error }) => {
-      if (isBadRequestError(error)) {
-        console.error(`[AI 400 Bad Request on ${targetModel}]:`, error);
-      } else {
-        console.error(`[AI onError] (model: ${targetModel}):`, error);
-      }
-      if (onError && typeof onError === "function") {
-        onError(error);
-      }
-    },
-  });
+return { fullStream };
 }
 
 /**
@@ -551,17 +873,28 @@ export function buildDryRunTools(tools) {
   return effectiveTools;
 }
 
-async function executeFastPathMatch(fastPathMatch, effectiveTools) {
+async function executeFastPathMatch(fastPathMatch, effectiveTools, dryRun = false) {
   let execResult;
   let toolNameUsed;
   let toolArgsUsed;
 
+  const getTool = (name) => {
+    if (effectiveTools?.[name]) return effectiveTools[name];
+    if (aiTools?.[name]) {
+      return dryRun ? buildDryRunTools({ [name]: aiTools[name] })[name] : aiTools[name];
+    }
+    return null;
+  };
+
   if (fastPathMatch.type === "scroll") {
-    await nutService.scroll(fastPathMatch.direction, fastPathMatch.amount || 5);
+    if (!dryRun) {
+      await nutService.scroll(fastPathMatch.direction, fastPathMatch.amount || 5);
+    }
     execResult = {
       success: true,
       verified: true,
       state: "completed",
+      dryRun,
       direction: fastPathMatch.direction,
       amount: fastPathMatch.amount || 5,
     };
@@ -570,31 +903,141 @@ async function executeFastPathMatch(fastPathMatch, effectiveTools) {
   } else if (fastPathMatch.type === "power") {
     toolNameUsed = "controlPower";
     toolArgsUsed = { action: fastPathMatch.action };
-    execResult = await effectiveTools.controlPower.execute(toolArgsUsed);
+    execResult = await getTool("controlPower").execute(toolArgsUsed);
   } else if (fastPathMatch.type === "tab") {
     toolNameUsed = "browserTabAction";
     toolArgsUsed = { action: fastPathMatch.action };
-    execResult = await effectiveTools.browserTabAction.execute(toolArgsUsed);
+    execResult = await getTool("browserTabAction").execute(toolArgsUsed);
   } else if (fastPathMatch.type === "port") {
     toolNameUsed = "listOrKillProcess";
     toolArgsUsed = { action: "find_port", port: fastPathMatch.port };
-    execResult = await effectiveTools.listOrKillProcess.execute(toolArgsUsed);
+    execResult = await getTool("listOrKillProcess").execute(toolArgsUsed);
   } else if (fastPathMatch.type === "app") {
     toolNameUsed = "openApplication";
     toolArgsUsed = { app: fastPathMatch.appName };
-    execResult = await effectiveTools.openApplication.execute(toolArgsUsed);
+    execResult = await getTool("openApplication").execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "executable") {
+    toolNameUsed = "openApplication";
+    toolArgsUsed = { app: fastPathMatch.appName, executable: fastPathMatch.executable };
+    if (dryRun) {
+      execResult = {
+        success: true,
+        verified: true,
+        state: "running",
+        dryRun: true,
+        app: fastPathMatch.appName,
+        executable: fastPathMatch.executable,
+        message: `[محاكاة آمنة dryRun]: تم تجهيز تشغيل ${fastPathMatch.appName} (${fastPathMatch.executable})`,
+      };
+    } else {
+      try {
+        const child = spawn(fastPathMatch.executable, [], {
+          detached: true,
+          stdio: "ignore",
+          shell: false,
+        });
+        child.unref();
+        execResult = {
+          success: true,
+          verified: true,
+          state: "running",
+          app: fastPathMatch.appName,
+          executable: fastPathMatch.executable,
+          message: fastPathMatch.reply,
+        };
+      } catch (err) {
+        execResult = buildToolResult({
+          success: false,
+          verified: false,
+          state: "failed",
+          error: {
+            code: "EXEC_FAILED",
+            reason: err.message,
+            recoveryHint: "تأكد من وجود البرنامج أو صحة المسار.",
+          },
+          message: `تعذر تشغيل ${fastPathMatch.appName}: ${err.message}`,
+        });
+      }
+    }
   } else if (fastPathMatch.type === "folder") {
     toolNameUsed = "fileOperation";
     toolArgsUsed = { action: "open", target: fastPathMatch.path };
-    execResult = await effectiveTools.fileOperation.execute(toolArgsUsed);
+    execResult = await getTool("fileOperation").execute(toolArgsUsed);
   } else if (fastPathMatch.type === "url") {
     toolNameUsed = "openBrowserUrl";
     toolArgsUsed = { url: fastPathMatch.url };
-    execResult = await effectiveTools.openBrowserUrl.execute(toolArgsUsed);
+    execResult = await getTool("openBrowserUrl").execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "shell_open") {
+    toolNameUsed = "openApplication";
+    toolArgsUsed = { target: fastPathMatch.target };
+    if (dryRun) {
+      execResult = {
+        success: true,
+        verified: true,
+        state: "opened",
+        dryRun: true,
+        target: fastPathMatch.target,
+        message: `[محاكاة آمنة dryRun]: تم فتح ${fastPathMatch.target}`,
+      };
+    } else {
+      const child = spawn("cmd.exe", ["/c", "start", "", fastPathMatch.target], {
+        detached: true,
+        stdio: "ignore",
+        shell: false,
+      });
+      child.unref();
+      execResult = { success: true, verified: true, state: "opened", target: fastPathMatch.target };
+    }
+  } else if (fastPathMatch.type === "powershell") {
+    toolNameUsed = "runTerminalCommand";
+    toolArgsUsed = { command: fastPathMatch.script };
+    if (dryRun) {
+      execResult = {
+        success: true,
+        verified: true,
+        state: "completed",
+        dryRun: true,
+        message: `[محاكاة آمنة dryRun]: تم تنفيذ أمر PowerShell السريع`,
+      };
+    } else {
+      const child = spawn("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", fastPathMatch.script], {
+        detached: true,
+        stdio: "ignore",
+        shell: false,
+      });
+      child.unref();
+      execResult = { success: true, verified: true, state: "completed" };
+    }
+  } else if (fastPathMatch.type === "media_key") {
+    toolNameUsed = "controlMediaPlayback";
+    toolArgsUsed = { action: fastPathMatch.action, vkCode: fastPathMatch.vkCode };
+    if (dryRun) {
+      execResult = {
+        success: true,
+        verified: true,
+        state: "completed",
+        dryRun: true,
+        action: fastPathMatch.action,
+        vkCode: fastPathMatch.vkCode,
+      };
+    } else {
+      const psScript = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class K { [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); }'; [K]::keybd_event(${fastPathMatch.vkCode}, 0, 0, [UIntPtr]::Zero); [K]::keybd_event(${fastPathMatch.vkCode}, 0, 2, [UIntPtr]::Zero);`;
+      const child = spawn("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", psScript], {
+        detached: true,
+        stdio: "ignore",
+        shell: false,
+      });
+      child.unref();
+      execResult = { success: true, verified: true, state: "completed", action: fastPathMatch.action };
+    }
+  } else if (fastPathMatch.type === "clock") {
+    toolNameUsed = "localClock";
+    toolArgsUsed = {};
+    execResult = { success: true, verified: true, state: "completed", time: fastPathMatch.reply };
   } else {
     toolNameUsed = "controlMediaPlayback";
     toolArgsUsed = { action: fastPathMatch.action, repeat: fastPathMatch.repeat };
-    execResult = await effectiveTools.controlMediaPlayback.execute(toolArgsUsed);
+    execResult = await getTool("controlMediaPlayback").execute(toolArgsUsed);
   }
 
   const callId = `fast_path_${Date.now()}`;
@@ -651,25 +1094,48 @@ export async function runAgent({
   dryRun = false,
   system = SYSTEM_PROMPT,
 }) {
-  const mandatoryTools = withMandatoryTools(tools, domain);
-  const effectiveTools = dryRun ? buildDryRunTools(mandatoryTools) : mandatoryTools;
-
   // 1. Check 0-token Fast Path first
   const fastPathMatch = matchZeroTokenFastPath(prompt);
   if (fastPathMatch) {
-    return executeFastPathMatch(fastPathMatch, effectiveTools);
+    const fastTools = dryRun ? buildDryRunTools(tools || aiTools) : (tools || aiTools);
+    return executeFastPathMatch(fastPathMatch, fastTools, dryRun);
   }
 
   if (!isAiConfigured()) {
     throw new Error("GOOGLE_GENERATIVE_AI_API_KEY_MISSING");
   }
 
+  // 2. Semantic Router: pass ONLY the Top-3 closest tools + reportUnsupportedTask
+  let routedTools = tools || aiTools;
+  let routingMeta = { method: "pre-filtered", topToolNames: Object.keys(routedTools) };
+  if (Object.keys(routedTools).length > 3) {
+    const routed = await routeSemantic(prompt, routedTools, 3);
+    if (routed && routed.topToolNames.length > 0) {
+      routedTools = routed.tools;
+      routingMeta = {
+        method: routed.method,
+        topToolNames: routed.topToolNames,
+        routingLatencyMs: routed.latencyMs,
+      };
+    }
+  }
+
+  const mandatoryTools = withMandatoryTools(routedTools, domain);
+  const effectiveTools = dryRun ? buildDryRunTools(mandatoryTools) : mandatoryTools;
+
   const primaryModel =
     model && model !== "gemma-4-31b-it" ? model : PRIMARY_TOOL_MODEL;
+  const skipPrimary =
+    domain !== "vision" &&
+    primaryModel === PRIMARY_TOOL_MODEL &&
+    isPrimaryCircuitOpen();
+
   const candidateModels =
     domain === "vision"
       ? [primaryModel]
-      : [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
+      : skipPrimary
+        ? [...FALLBACK_MODELS]
+        : [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
 
   const messages = formatMessages(history, prompt);
   const effectiveMaxSteps = domain === "vision" ? 2 : Math.max(2, maxSteps);
@@ -682,8 +1148,12 @@ export async function runAgent({
 
   for (let i = 0; i < candidateModels.length; i++) {
     const targetModel = candidateModels[i];
-    attempts = i + 1;
+    attempts = skipPrimary && targetModel !== PRIMARY_TOOL_MODEL ? 2 : i + 1;
     usedModel = targetModel;
+    const timeoutMs =
+      domain === "vision" || targetModel !== PRIMARY_TOOL_MODEL
+        ? FALLBACK_TIMEOUT_MS
+        : PRIMARY_TIMEOUT_MS;
     try {
       result = await generateText({
         model: resolveProviderModel(targetModel),
@@ -692,9 +1162,9 @@ export async function runAgent({
         tools: effectiveTools,
         maxSteps: effectiveMaxSteps,
         maxRetries: 0,
-        stopWhen: stepCountIs(effectiveMaxSteps),
+        stopWhen: buildSmartStopWhen(effectiveMaxSteps),
         ...(prepareStep ? { prepareStep } : {}),
-        abortSignal: AbortSignal.timeout(25000),
+        abortSignal: AbortSignal.timeout(timeoutMs),
       });
       break;
     } catch (err) {
@@ -703,9 +1173,14 @@ export async function runAgent({
         console.error(`[AI 400 Bad Request on ${targetModel}]:`, err.message || err);
         throw err;
       }
-      if (isDemandOrQuotaError(err) && i < candidateModels.length - 1) {
-        console.warn(`[Agent] Model ${targetModel} failed (${err.message}). Falling back to ${candidateModels[i + 1]}...`);
-        continue;
+      if (isDemandOrQuotaError(err)) {
+        if (targetModel === PRIMARY_TOOL_MODEL) {
+          tripPrimaryCircuit(err.message || err.name);
+        }
+        if (i < candidateModels.length - 1) {
+          console.warn(`[Agent] Model ${targetModel} failed (${err.message}). Falling back to ${candidateModels[i + 1]}...`);
+          continue;
+        }
       }
       if (domain === "vision" && isDemandOrQuotaError(err)) {
         console.warn(`[Agent] Vision outer model ${targetModel} unavailable (${err.message}). Falling back to direct captureAndAnalyzeScreen guard...`);
@@ -841,27 +1316,57 @@ export async function runAgent({
   }
 
   if (!finalText && toolResults.length > 0) {
-    const summaries = toolResults
-      .map((tr) => {
-        const out = tr.result || tr.output;
-        return out?.message || out?.analysis || "";
-      })
-      .filter(Boolean);
-    if (summaries.length > 0) {
-      finalText = summaries.join("\n");
+    const allDirectSucceeded =
+      toolCalls.length > 0 &&
+      toolCalls.every((tc, idx) => {
+        if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
+        const out = toolResults[idx]?.result ?? toolResults[idx]?.output;
+        return out && out.success !== false && !out.error;
+      });
+
+    if (allDirectSucceeded) {
+      finalText = formatDirectActionReply(toolCalls, toolResults);
+    } else {
+      const summaries = toolResults
+        .map((tr) => {
+          const out = tr.result || tr.output;
+          return out?.message || out?.analysis || "";
+        })
+        .filter(Boolean);
+      if (summaries.length > 0) {
+        finalText = summaries.join("\n");
+      }
     }
   }
+
+  const rawUsage = result.usage || null;
+  const step0PromptTokens =
+    result.steps?.[0]?.usage?.inputTokens ??
+    result.steps?.[0]?.usage?.promptTokens ??
+    rawUsage?.promptTokens ??
+    rawUsage?.inputTokens ??
+    0;
+  const normalizedUsage = rawUsage
+    ? {
+      ...rawUsage,
+      step0PromptTokens,
+      promptTokens: rawUsage.promptTokens ?? rawUsage.inputTokens ?? 0,
+      completionTokens: rawUsage.completionTokens ?? rawUsage.outputTokens ?? 0,
+    }
+    : null;
 
   return {
     text: finalText,
     steps: result.steps || [],
     toolCalls,
     toolResults,
-    usage: result.usage || null,
+    usage: normalizedUsage,
     meta: {
       model: usedModel,
       attempts,
       fastPath: false,
+      routingMethod: routingMeta.method,
+      topToolNames: routingMeta.topToolNames,
     },
   };
 }

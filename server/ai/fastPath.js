@@ -1,5 +1,130 @@
+import fs from "fs";
 import os from "os";
 import path from "path";
+import { fileURLToPath } from "url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ALIASES_FILE_PATH = path.resolve(__dirname, "../data/aliases.json");
+
+function pickReply(options) {
+  return options[Math.floor(Math.random() * options.length)];
+}
+
+const DEFAULT_ALIASES = {
+  erp: {
+    url: "https://erp.example.com",
+    path: "",
+  },
+};
+
+function resolveTelegramTarget() {
+  const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const appData = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+  const progFiles = process.env.ProgramFiles || "C:\\Program Files";
+
+  const candidates = [
+    path.join(appData, "Telegram Desktop", "Telegram.exe"),
+    path.join(localApp, "Telegram Desktop", "Telegram.exe"),
+    path.join(progFiles, "Telegram Desktop", "Telegram.exe"),
+  ];
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return {
+        type: "executable",
+        executable: candidate,
+        appName: "Telegram",
+        tokensUsed: 0,
+        reply: "فتحتلك تيليجرام يا باشا.",
+      };
+    }
+  }
+
+  return {
+    type: "url",
+    url: "https://web.telegram.org",
+    tokensUsed: 0,
+    reply: "فتحتلك تيليجرام ويب يا باشا.",
+  };
+}
+
+function loadOrInitAliases() {
+  try {
+    const dataDir = path.dirname(ALIASES_FILE_PATH);
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    if (!fs.existsSync(ALIASES_FILE_PATH)) {
+      fs.writeFileSync(ALIASES_FILE_PATH, JSON.stringify(DEFAULT_ALIASES, null, 2), "utf8");
+      return DEFAULT_ALIASES;
+    }
+    const raw = fs.readFileSync(ALIASES_FILE_PATH, "utf8");
+    return JSON.parse(raw);
+  } catch {
+    return DEFAULT_ALIASES;
+  }
+}
+
+function resolveErpTarget() {
+  const envUrl = (process.env.ERP_URL || "").trim();
+  if (envUrl) {
+    return {
+      type: "url",
+      url: envUrl,
+      tokensUsed: 0,
+      reply: "فتحتلك نظام الـ ERP يا باشا.",
+    };
+  }
+
+  const envPath = (process.env.ERP_PATH || "").trim();
+  if (envPath) {
+    return {
+      type: "executable",
+      executable: envPath,
+      appName: "ERP",
+      tokensUsed: 0,
+      reply: "فتحتلك نظام الـ ERP يا باشا.",
+    };
+  }
+
+  const aliases = loadOrInitAliases();
+  const erpAlias = aliases?.erp;
+  if (typeof erpAlias === "string" && erpAlias.trim()) {
+    const val = erpAlias.trim();
+    if (/^https?:\/\//i.test(val)) {
+      return { type: "url", url: val, tokensUsed: 0, reply: "فتحتلك نظام الـ ERP يا باشا." };
+    }
+    return { type: "executable", executable: val, appName: "ERP", tokensUsed: 0, reply: "فتحتلك نظام الـ ERP يا باشا." };
+  }
+
+  if (erpAlias && typeof erpAlias === "object") {
+    if (erpAlias.path && String(erpAlias.path).trim()) {
+      return {
+        type: "executable",
+        executable: String(erpAlias.path).trim(),
+        appName: "ERP",
+        tokensUsed: 0,
+        reply: "فتحتلك نظام الـ ERP يا باشا.",
+      };
+    }
+    if (erpAlias.url && String(erpAlias.url).trim()) {
+      return {
+        type: "url",
+        url: String(erpAlias.url).trim(),
+        tokensUsed: 0,
+        reply: "فتحتلك نظام الـ ERP يا باشا.",
+      };
+    }
+  }
+
+  return {
+    type: "url",
+    url: DEFAULT_ALIASES.erp.url,
+    tokensUsed: 0,
+    reply: "فتحتلك نظام الـ ERP يا باشا.",
+  };
+}
 
 /**
  * ZAZA (ظاظا) Wake-Word Normalization & Zero-Token Local Fast Path
@@ -80,8 +205,11 @@ export function matchZeroTokenFastPath(rawPrompt) {
     .replace(/[\u064B-\u065F\u0640]/g, "")
     .replace(/[أإآ]/g, "ا")
     .replace(/[ة]/g, "ه")
-    .replace(/[؟?!.,،]+/g, " ")
-    .replace(/(?:^|\s)(?:لي|لنا|لو\s*سمحت|بعد\s*اذنك|من\s*فضلك|ممكن|يا\s*باشا|يا\s*برنس|يا\s*كبير|يا\s*صاحبي|حالا|دلوقتي)(?=\s|$)/gi, " ")
+    .replace(/[؟?!.,،؛:"'()\[\]{}]+/g, " ")
+    .replace(
+      /(?<=^|\s)(?:لي|لنا|لو\s*سمحت|بعد\s*اذنك|من\s*فضلك|ممكن|يا\s*ريس|يا\s*باشا|يا\s*هندسه|يا\s*كبير|يا\s*بطل|يا\s*برنس|يا\s*صاحبي|يا\s*ظاظا|حالا|دلوقتي)(?=\s|$)/gi,
+      " "
+    )
     .replace(/\s+/g, " ")
     .trim();
 
@@ -120,7 +248,7 @@ export function matchZeroTokenFastPath(rawPrompt) {
       action: "volume_up",
       repeat: 7,
       tokensUsed: 0,
-      reply: "علّيتلك الصوت يا باشا.",
+      reply: pickReply(["علّيتلك الصوت يا ريس.", "تمام يا هندسة، رفعت الصوت.", "عيوني ليك، الصوت أعلى دلوقتي.", "حاضر يا باشا، زوّدتلك الصوت."]),
     };
   }
 
@@ -131,7 +259,7 @@ export function matchZeroTokenFastPath(rawPrompt) {
       action: "volume_down",
       repeat: 7,
       tokensUsed: 0,
-      reply: "وطّيتلك الصوت يا باشا.",
+      reply: pickReply(["وطّيتلك الصوت يا ريس.", "تمام يا هندسة، قللت الصوت.", "عيوني ليك، الصوت أهدى دلوقتي.", "حاضر يا باشا، نزّلتلك الصوت."]),
     };
   }
 
@@ -142,29 +270,62 @@ export function matchZeroTokenFastPath(rawPrompt) {
       action: "mute",
       repeat: 1,
       tokensUsed: 0,
-      reply: "كتمتلك الصوت يا باشا.",
+      reply: pickReply(["كتمتلك الصوت يا ريس.", "تمام يا هندسة، عملت ميوت.", "عيوني ليك، الصوت مكتوم دلوقتي.", "حاضر يا باشا، قفلت الصوت."]),
     };
   }
 
-  // 4. Play / Pause
-  if (["وقف الفيديو", "وقف", "شغل الفيديو", "كمل الفيديو", "كمل", "بوز", "ستوب", "pause", "resume"].includes(lower)) {
+  // 4. Quick Media Keys via user32.dll (VK_MEDIA_PLAY_PAUSE 0xB3, NEXT 0xB0, PREV 0xB1)
+  if (["وقف الفيديو", "ايقاف مؤقت", "وقف", "شغل الفيديو", "كمل الفيديو", "كمل", "بوز", "ستوب", "pause", "play", "resume"].includes(lower)) {
     return {
-      type: "media",
+      type: "media_key",
       action: "play_pause",
-      repeat: 1,
+      vkCode: "0xB3",
       tokensUsed: 0,
-      reply: "تم يا باشا.",
+      reply: pickReply(["تمام يا ريس، ظبطتلك التشغيل.", "عيوني ليك، تم تنفيذ أمر الميديا.", "حاضر يا باشا، نفذتلك الأمر.", "أيوه يا هندسة، تمام دلوقتي."]),
     };
   }
 
-  // 5. Next video
+  // 5. Next / Previous video via media keys
   if (["التالي", "الفيديو اللي بعده", "اللي بعده", "next"].includes(lower)) {
     return {
-      type: "media",
+      type: "media_key",
       action: "next",
-      repeat: 1,
+      vkCode: "0xB0",
       tokensUsed: 0,
-      reply: "جبتلك الفيديو اللي بعده يا باشا.",
+      reply: pickReply(["جبتلك الفيديو اللي بعده يا ريس.", "تمام يا هندسة، نقلت على التالي.", "عيوني ليك، الفيديو اللي بعده شغال.", "حاضر يا باشا، رحنا للي بعده."]),
+    };
+  }
+  if (["السابق", "الفيديو اللي قبله", "اللي قبله", "previous", "prev"].includes(lower)) {
+    return {
+      type: "media_key",
+      action: "previous",
+      vkCode: "0xB1",
+      tokensUsed: 0,
+      reply: pickReply(["رجعتلك للفيديو اللي قبله يا ريس.", "تمام يا هندسة، رجعنا للسابق.", "عيوني ليك، الفيديو اللي قبله شغال.", "حاضر يا باشا، رجعتلك لورا."]),
+    };
+  }
+
+  // 5b. Local Time / Clock (0 tokens)
+  if (["الساعه كام", "الوقت كام", "الساعه كام دلوقتي", "الوقت كام دلوقتي", "الساعه", "what time is it"].includes(lower)) {
+    const nowStr = new Date().toLocaleTimeString("ar-EG", {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    });
+    return {
+      type: "clock",
+      tokensUsed: 0,
+      reply: pickReply([`الساعة دلوقتي ${nowStr} يا ريس.`, `دلوقتي الساعة ${nowStr} يا هندسة.`, `الساعة ${nowStr} حالياً يا باشا.`]),
+    };
+  }
+
+  // 5c. Minimize All Windows
+  if (["نزل كل النوافذ", "صغر كل حاجه", "صغر كل النوافذ", "اظهر سطح المكتب", "minimize all"].includes(lower)) {
+    return {
+      type: "powershell",
+      script: "(New-Object -ComObject Shell.Application).MinimizeAll()",
+      tokensUsed: 0,
+      reply: pickReply(["نزّلتلك كل النوافذ يا ريس.", "تمام يا هندسة، سطح المكتب قدامك.", "عيوني ليك، صغّرتلك كل حاجة.", "حاضر يا باشا، فضّيتلك الشاشة."]),
     };
   }
 
@@ -233,11 +394,26 @@ export function matchZeroTokenFastPath(rawPrompt) {
     }
   }
 
-  // 10. Open Fixed Apps, Basic Folders & Known Websites (0 tokens)
-  if (lower.startsWith("افتح ") || lower.startsWith("open ")) {
-    const target = lower.replace(/^(?:افتح|open)\s+/, "").trim();
+  // 10. Open Fixed Apps, Basic Folders, Known Websites, Telegram & ERP (0 tokens)
+  // Supports both verb-first ("افتح / شغل + الاسم") and noun-first ("الاسم + افتحه / افتحها / شغله / شغلها")
+  let openTarget = null;
+  const verbFirstMatch = lower.match(/^(?:افتح|شغل|open)\s+(.+)$/);
+  if (verbFirstMatch) {
+    openTarget = verbFirstMatch[1].trim();
+  } else {
+    const nounFirstMatch = lower.match(/^(.+?)\s+(?:افتحه|افتحها|شغله|شغلها|افتح|شغل)$/);
+    if (nounFirstMatch) {
+      openTarget = nounFirstMatch[1].trim();
+    }
+  }
+
+  if (openTarget) {
+    // Strip optional leading "على" if someone says "افتح على جوجل"
+    const target = openTarget.replace(/^ال\s+/, "ال").trim();
+
     const appMap = {
       "في اس كود": "VS Code",
+      "الكود": "VS Code",
       "vs code": "VS Code",
       "vscode": "VS Code",
       "انتيجرافيتي": "Antigravity",
@@ -269,8 +445,65 @@ export function matchZeroTokenFastPath(rawPrompt) {
         type: "app",
         appName: appMap[target],
         tokensUsed: 0,
-        reply: `فتحتلك ${appMap[target]} يا باشا.`,
+        reply: pickReply([
+          `فتحتلك ${appMap[target]} يا ريس.`,
+          `أيوه يا هندسة، ${appMap[target]} شغال دلوقتي.`,
+          `تمام يا باشا، فتحتلك ${appMap[target]} حالاً.`,
+          `عيوني ليك، ${appMap[target]} جاهز قدامك.`,
+        ]),
       };
+    }
+
+    const shellOpenMap = {
+      "اعدادات": { target: "ms-settings:", label: "الإعدادات" },
+      "الاعدادات": { target: "ms-settings:", label: "الإعدادات" },
+      "settings": { target: "ms-settings:", label: "Settings" },
+      "مستندات": { target: "shell:MyDocuments", label: "المستندات" },
+      "المستندات": { target: "shell:MyDocuments", label: "المستندات" },
+      "دوكيومنتس": { target: "shell:MyDocuments", label: "المستندات" },
+      "الدوكيومنتس": { target: "shell:MyDocuments", label: "المستندات" },
+      "documents": { target: "shell:MyDocuments", label: "Documents" },
+      "صور": { target: "shell:MyPictures", label: "الصور" },
+      "الصور": { target: "shell:MyPictures", label: "الصور" },
+      "pictures": { target: "shell:MyPictures", label: "Pictures" },
+    };
+    if (shellOpenMap[target]) {
+      return {
+        type: "shell_open",
+        target: shellOpenMap[target].target,
+        tokensUsed: 0,
+        reply: pickReply([
+          `فتحتلك ${shellOpenMap[target].label} يا ريس.`,
+          `تمام يا هندسة، ${shellOpenMap[target].label} قدامك دلوقتي.`,
+          `عيوني ليك، فتحتلك ${shellOpenMap[target].label} حالاً.`,
+          `حاضر يا باشا، ${shellOpenMap[target].label} مفتوحة.`,
+        ]),
+      };
+    }
+
+    const execMap = {
+      "تاسك مانجر": { executable: "taskmgr.exe", appName: "Task Manager", label: "مدير المهام" },
+      "التاسك مانجر": { executable: "taskmgr.exe", appName: "Task Manager", label: "مدير المهام" },
+      "مدير المهام": { executable: "taskmgr.exe", appName: "Task Manager", label: "مدير المهام" },
+      "task manager": { executable: "taskmgr.exe", appName: "Task Manager", label: "Task Manager" },
+      "taskmgr": { executable: "taskmgr.exe", appName: "Task Manager", label: "Task Manager" },
+    };
+    if (execMap[target]) {
+      return {
+        type: "executable",
+        executable: execMap[target].executable,
+        appName: execMap[target].appName,
+        tokensUsed: 0,
+        reply: `فتحتلك ${execMap[target].label} يا باشا.`,
+      };
+    }
+
+    if (["تيليجرام", "التيليجرام", "تلجرام", "التلجرام", "telegram"].includes(target)) {
+      return resolveTelegramTarget();
+    }
+
+    if (["erp", "الerp", "ال erp", "ايه ار بي", "الايه ار بي"].includes(target)) {
+      return resolveErpTarget();
     }
 
     const folderMap = {
@@ -309,15 +542,26 @@ export function matchZeroTokenFastPath(rawPrompt) {
       "واتساب": "https://web.whatsapp.com",
       "whatsapp": "https://web.whatsapp.com",
     };
-    if (urlMap[target]) {
+    const hasSearchOrVideoIntent =
+      /(?:ابحث|بحث|دور|فيديو|حلقات|حلقه|ماتش|اغنيه|قران|فيلم|مسلسل|سعر|كام|اخبار|search|watch|play)/i.test(
+        lower
+      );
+    if (!hasSearchOrVideoIntent && urlMap[target]) {
       return {
         type: "url",
         url: urlMap[target],
         tokensUsed: 0,
-        reply: `فتحتلك ${target} يا باشا.`,
+        reply: pickReply([
+          `فتحتلك ${target} يا ريس.`,
+          `تمام يا هندسة، ${target} قدامك دلوقتي.`,
+          `عيوني ليك، فتحتلك ${target} حالاً.`,
+          `حاضر يا باشا، ${target} فتح معاك.`,
+        ]),
       };
     }
   }
 
   return null;
 }
+
+export const tryFastPath = matchZeroTokenFastPath;

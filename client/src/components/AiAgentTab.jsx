@@ -64,8 +64,8 @@ function normalizeArabicSpeech(text) {
 const ZAKA_AUTO_DISARM_MS = 10 * 60 * 1000;
 // 6-second awake window after saying "ظاظا" alone before returning to standby
 const ZAKA_AWAKE_WINDOW_MS = 6000;
-// 2.2-second Breath-Safe Silence Debounce while speaking a command
-const SILENCE_DEBOUNCE_MS = 2200;
+// 1500ms (1.5s) Balanced Silence Commit Delay so user is not cut off mid-sentence
+const SILENCE_DEBOUNCE_MS = 1500;
 // 250ms safe cooldown after abort()/TTS end before starting a fresh SpeechRecognition session
 const RECOGNITION_RESTART_DELAY_MS = 250;
 
@@ -872,6 +872,11 @@ export default function AiAgentTab() {
               setInputText("");
 
               if (finalCmd) {
+                // Clean stop() instead of abort(); zakaPhaseRef is already "standby" so trailing isFinal is ignored,
+                // and recognition.onend smoothly restarts continuous listening if TTS is not speaking.
+                try {
+                  recognition.stop();
+                } catch (_) {}
                 resetZakaAutoDisarmTimer();
                 sendMessageRef.current?.(finalCmd, { keepZakaAlive: true });
               }
