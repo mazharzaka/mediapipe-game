@@ -9,7 +9,7 @@ import { buildToolResult } from '../utils/windowsShell.js';
  */
 export const controlPower = tool({
   description:
-    'التحكم في أوامر الطاقة للنظام: lock (قفل الشاشة)، sleep (وضع السكون)، shutdown (إيقاف التشغيل)، restart (إعادة التشغيل)، cancel_shutdown (إلغاء إيقاف التشغيل المجدول). الأوامر الحساسة مثل shutdown و restart تتطلب تأكيداً بشرياً عبر الواجهة قبل التنفيذ.',
+    'أوامر طاقة الكمبيوتر فقط عند ذكر الجهاز صراحة (lock, sleep, shutdown, restart). لا تستخدمها لإغلاق ملف أو تطبيق؛ الأوامر الحساسة مثل shutdown و restart تتطلب تأكيداً بشرياً.',
   inputSchema: z.object({
     action: z
       .enum(['lock', 'sleep', 'shutdown', 'restart', 'cancel_shutdown'])

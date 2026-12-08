@@ -7,7 +7,11 @@ import {
   isDemandOrQuotaError,
   FALLBACK_MODELS,
   recoverLeakedJsonTools,
+  DIRECT_ACTION_TOOLS,
+  formatDirectActionReply,
+  executeFastPathMatch,
 } from "../ai/agent.js";
+import { addMessage, recordToolExecutionState } from "../ai/memoryStore.js";
 import { isAiConfigured, env } from "../config/env.js";
 import { getQuotaStats } from "../ai/llmClient.js";
 import { routeCommand, filterToolsByDomain } from "../ai/router.js";
@@ -20,6 +24,42 @@ export { matchZeroTokenFastPath };
 
 // Keep track of pending confirmation actions per socket
 const pendingActionsMap = new Map();
+
+function buildUsagePayload(usageObj = null) {
+  const inputTokens = Number(usageObj?.inputTokens ?? usageObj?.promptTokens ?? 0) || 0;
+  const outputTokens = Number(usageObj?.outputTokens ?? usageObj?.completionTokens ?? 0) || 0;
+  const totalTokens =
+    Number(usageObj?.totalTokens ?? usageObj?.total_tokens ?? inputTokens + outputTokens) ||
+    inputTokens + outputTokens;
+
+  return {
+    tokens: totalTokens,
+    usage: {
+      totalTokens,
+      total_tokens: totalTokens,
+      inputTokens,
+      outputTokens,
+    },
+  };
+}
+
+function makeZeroUsagePayload() {
+  return buildUsagePayload(null);
+}
+
+function resolveDirectActionReply(executedTools = []) {
+  if (!Array.isArray(executedTools) || executedTools.length === 0) return null;
+  const allDirectSucceeded = executedTools.every((t) => {
+    if (!DIRECT_ACTION_TOOLS.has(t.name)) return false;
+    const out = t.result;
+    return out && out.success !== false && !out.error;
+  });
+  if (!allDirectSucceeded) return null;
+  return formatDirectActionReply(
+    executedTools.map((t) => ({ toolName: t.name, args: t.args || {} })),
+    executedTools.map((t) => ({ result: t.result }))
+  );
+}
 
 export function setupSocketHandler(io) {
   io.on("connection", (socket) => {
@@ -248,42 +288,53 @@ export function setupSocketHandler(io) {
         socket.emit("ai_stream_done", {
           text: "لم يتم إرسال أي نص.",
           executedTools: [],
+          ...makeZeroUsagePayload(),
         });
         return;
       }
 
-      // 0. Zero-Token Fast Path for instant media/volume/scroll commands (0 API quota consumed)
-      const fastPathMatch = matchZeroTokenFastPath(prompt);
+      // 0. Zero-Token Fast Path (User Aliases + Active State + Static Media/OS commands)
+      const fastPathMatch = matchZeroTokenFastPath(prompt, { sessionId: socket.id });
       if (fastPathMatch) {
         console.log(
-          `[Zero-Token Fast Path] Matched "${prompt}" -> ${fastPathMatch.action}`,
+          `[Zero-Token Fast Path] Matched "${prompt}" -> ${fastPathMatch.type}:${fastPathMatch.action || fastPathMatch.alias || ""}`,
         );
+
+        const fastDomain =
+          fastPathMatch.type === "power"
+            ? "power"
+            : fastPathMatch.type === "scroll" || fastPathMatch.type === "url" || fastPathMatch.type === "tab"
+              ? "browser"
+              : fastPathMatch.type === "folder" || fastPathMatch.targetKind === "file"
+                ? "file_office"
+                : fastPathMatch.type === "app" || fastPathMatch.type === "executable" || fastPathMatch.type === "close_active"
+                  ? "system_cli"
+                  : "youtube";
 
         socket.emit("ai_route_info", {
           rawText: prompt,
           cleanText: prompt.trim(),
-          domain: fastPathMatch.type === "scroll" ? "browser" : "youtube",
+          domain: fastDomain,
           complexity: "simple",
           targetModel: "local-fast-path",
           model: "local-fast-path",
           maxSteps: 0,
-          requiresConfirmation: false,
+          requiresConfirmation: Boolean(fastPathMatch.requiresConfirmation),
           reasoning: "مسار سريع محلي بدون استهلاك كوتة الذكاء الاصطناعي",
         });
-
-        let execResult;
-        let toolNameUsed;
-        let toolArgsUsed;
 
         if (fastPathMatch.requiresBrowserForeground) {
           const fgInfo = await getForegroundWindowInfo();
           if (!fgInfo.isBrowser) {
             const noBrowserReply = "مفيش متصفح مفتوح قدامك دلوقتي يا باشا.";
+            addMessage(socket.id, "user", prompt);
+            addMessage(socket.id, "assistant", noBrowserReply);
             socket.emit("ai_stream_chunk", { chunk: noBrowserReply, fullText: noBrowserReply });
             socket.emit("ai_stream_done", {
               text: noBrowserReply,
               model: "local-fast-path",
               executedTools: [],
+              ...makeZeroUsagePayload(),
               debugTrace: {
                 heardText: payload?.rawHeardText || prompt,
                 cleanText: prompt.trim(),
@@ -296,73 +347,63 @@ export function setupSocketHandler(io) {
           }
         }
 
-        if (fastPathMatch.type === "scroll") {
-          await nutService.scroll(fastPathMatch.direction, fastPathMatch.amount || 5);
-          execResult = {
-            success: true,
-            direction: fastPathMatch.direction,
-            amount: fastPathMatch.amount || 5,
-          };
-          toolNameUsed = "localScroll";
-          toolArgsUsed = { direction: fastPathMatch.direction, amount: fastPathMatch.amount || 5 };
-        } else if (fastPathMatch.type === "power") {
-          execResult = await aiTools.controlPower.execute({ action: fastPathMatch.action });
-          toolNameUsed = "controlPower";
-          toolArgsUsed = { action: fastPathMatch.action };
-        } else if (fastPathMatch.type === "tab") {
-          execResult = await aiTools.browserTabAction.execute({ action: fastPathMatch.action });
-          toolNameUsed = "browserTabAction";
-          toolArgsUsed = { action: fastPathMatch.action };
-        } else if (fastPathMatch.type === "port") {
-          execResult = await aiTools.listOrKillProcess.execute({ action: "find_port", port: fastPathMatch.port });
-          toolNameUsed = "listOrKillProcess";
-          toolArgsUsed = { action: "find_port", port: fastPathMatch.port };
-        } else if (fastPathMatch.type === "app") {
-          execResult = await aiTools.openApplication.execute({ app: fastPathMatch.appName });
-          toolNameUsed = "openApplication";
-          toolArgsUsed = { app: fastPathMatch.appName };
-        } else if (fastPathMatch.type === "folder") {
-          execResult = await aiTools.fileOperation.execute({ action: "open", target: fastPathMatch.path });
-          toolNameUsed = "fileOperation";
-          toolArgsUsed = { action: "open", target: fastPathMatch.path };
-        } else if (fastPathMatch.type === "url") {
-          execResult = await aiTools.openBrowserUrl.execute({ url: fastPathMatch.url });
-          toolNameUsed = "openBrowserUrl";
-          toolArgsUsed = { url: fastPathMatch.url };
-        } else {
-          execResult = await controlMediaPlayback.execute({
-            action: fastPathMatch.action,
-            repeat: fastPathMatch.repeat,
-          });
-          toolNameUsed = "controlMediaPlayback";
-          toolArgsUsed = { action: fastPathMatch.action, repeat: fastPathMatch.repeat };
-        }
+        addMessage(socket.id, "user", prompt);
+        const fastRes = await executeFastPathMatch(fastPathMatch, aiTools, false, socket.id);
+        const tc = fastRes.toolCalls?.[0];
+        const tr = fastRes.toolResults?.[0];
+        const execResult = tr?.result ?? tr?.output ?? { success: true };
 
         const executedToolEntry = {
-          name: toolNameUsed,
-          args: toolArgsUsed,
+          name: tc?.toolName || "fastPathTool",
+          args: tc?.args || {},
           result: execResult,
         };
 
-        const errReason = typeof execResult?.error === "object" ? execResult.error?.reason : execResult?.error;
-        const replyText = execResult?.success
-          ? fastPathMatch.reply
-          : `تعذر تنفيذ الأمر محلياً: ${errReason || "خطأ غير معروف"}`;
+        const replyText = fastRes.text || fastPathMatch.reply;
+        addMessage(socket.id, "assistant", replyText);
+
+        let fastPendingAction = null;
+        if (execResult && execResult.requiresConfirmation && execResult.pendingAction) {
+          fastPendingAction = execResult.pendingAction;
+          const actionId = fastPendingAction.id || crypto.randomUUID();
+          fastPendingAction.id = actionId;
+          pendingActionsMap.set(actionId, {
+            socketId: socket.id,
+            toolName: fastPendingAction.toolName || tc?.toolName,
+            realAction: fastPendingAction.realAction || fastPendingAction.action,
+            action: fastPendingAction.realAction || fastPendingAction.action,
+            args: fastPendingAction.args || tc?.args || {},
+            actionId,
+            expiresAt: Date.now() + 30000,
+          });
+          socket.emit("ai_confirmation_required", {
+            id: actionId,
+            actionId,
+            action: fastPendingAction.realAction || fastPendingAction.action,
+            title: fastPendingAction.title || `تأكيد أمر حساس: ${prompt.trim()}`,
+            cleanText: prompt.trim(),
+            domain: fastDomain,
+            reasoning: fastPendingAction.reason || "أمر حساس يتطلب موافقة صريحة قبل التنفيذ",
+          });
+        }
 
         socket.emit("ai_stream_chunk", {
           chunk: replyText,
           fullText: replyText,
           toolCompleted: executedToolEntry,
+          ...(fastPendingAction ? { pendingAction: fastPendingAction } : {}),
         });
 
         socket.emit("ai_stream_done", {
           text: replyText,
           model: "local-fast-path",
           executedTools: [executedToolEntry],
+          ...(fastPendingAction ? { requiresConfirmation: true, pendingAction: fastPendingAction } : {}),
+          ...makeZeroUsagePayload(),
           debugTrace: {
             heardText: payload?.rawHeardText || prompt,
             cleanText: prompt.trim(),
-            domain: fastPathMatch.type === "scroll" ? "browser" : "youtube",
+            domain: fastDomain,
             model: "local-fast-path",
             tokens: 0,
           },
@@ -385,6 +426,7 @@ export function setupSocketHandler(io) {
           text: warning,
           executedTools: [],
           isConfigMissing: true,
+          ...makeZeroUsagePayload(),
         });
         return;
       }
@@ -436,16 +478,23 @@ export function setupSocketHandler(io) {
           const execResult = await aiTools[directToolName].execute(directArgs, {
             messages: [],
           });
+          recordToolExecutionState(socket.id, directToolName, directArgs, execResult);
           const executedToolEntry = {
             name: directToolName,
             args: directArgs,
             result: execResult,
           };
           const dcErrReason = typeof execResult?.error === "object" ? execResult.error?.reason : execResult?.error;
+          const directActionReply =
+            execResult?.success !== false && !execResult?.error
+              ? resolveDirectActionReply([executedToolEntry])
+              : null;
           const replyText =
             execResult?.success === false
               ? `مقدرتش أنفذ الأمر: ${dcErrReason || "حصلت مشكلة"}`
-              : "تمام يا باشا، نفذتلك الأمر فوراً.";
+              : directActionReply || "تمام يا باشا، نفذتلك الأمر فوراً.";
+          addMessage(socket.id, "user", prompt);
+          addMessage(socket.id, "assistant", replyText);
           socket.emit("ai_stream_chunk", {
             chunk: replyText,
             fullText: replyText,
@@ -455,6 +504,14 @@ export function setupSocketHandler(io) {
             text: replyText,
             model: "router-direct-call",
             executedTools: [executedToolEntry],
+            ...makeZeroUsagePayload(),
+            debugTrace: {
+              heardText: payload?.rawHeardText || prompt,
+              cleanText: effectiveText,
+              domain: effectiveDomain,
+              model: "router-direct-call",
+              tokens: 0,
+            },
           });
           return;
         } catch (dcErr) {
@@ -518,6 +575,7 @@ export function setupSocketHandler(io) {
           text: `⚠️ الأمر المطلوب ("${effectiveText}") حساس وقد يؤثر على تشغيل النظام. يرجى الضغط على زر التأكيد أدناه للمتابعة.`,
           executedTools: [],
           requiresConfirmation: true,
+          ...makeZeroUsagePayload(),
           pendingAction: {
             id: actionId,
             action: realAction,
@@ -574,6 +632,7 @@ export function setupSocketHandler(io) {
             text: fullText ? `${fullText}\n[تنبيه]: ${classified.userMessage}` : `[تنبيه]: ${classified.userMessage}`,
             executedTools,
             error: classified.userMessage,
+            ...makeZeroUsagePayload(),
           });
         };
 
@@ -586,6 +645,7 @@ export function setupSocketHandler(io) {
             tools: filteredTools,
             maxSteps: effectiveMaxSteps,
             domain: effectiveDomain,
+            sessionId: socket.id,
           });
 
           for await (const part of result.fullStream) {
@@ -647,11 +707,25 @@ export function setupSocketHandler(io) {
 
           if (streamHasError && executedTools.length > 0) {
             const lastToolMsg = executedTools[executedTools.length - 1]?.result?.message;
+            const directReply = !fullText ? resolveDirectActionReply(executedTools) : null;
+            let usagePayload = makeZeroUsagePayload();
+            try {
+              usagePayload = buildUsagePayload(await result.usage);
+            } catch (_) {}
             console.warn(`[AI Stream] Error after executing ${executedTools.length} tool(s). Returning executed tool result without fallback re-execution.`);
             socket.emit("ai_stream_done", {
-              text: fullText || lastToolMsg || "تم تنفيذ الأداة بنجاح.",
+              text: fullText || directReply || lastToolMsg || "تم تنفيذ الأداة بنجاح.",
+              model: currentModel,
               executedTools,
               pendingAction,
+              ...usagePayload,
+              debugTrace: {
+                heardText: payload?.rawHeardText || prompt,
+                cleanText: effectiveText,
+                domain: effectiveDomain,
+                model: currentModel,
+                tokens: usagePayload.tokens,
+              },
             });
             break;
           }
@@ -711,7 +785,13 @@ export function setupSocketHandler(io) {
               const ytOut = await filteredTools.playYoutubeVideo.execute(ytArgs);
               const ytInfo = { name: "playYoutubeVideo", args: ytArgs, result: ytOut };
               executedTools.push(ytInfo);
-              fullText = ytOut?.message || fullText || "✓ تم فتح يوتيوب في المقدمة يا باشا!";
+              fullText =
+                ytOut && ytOut.success !== false && !ytOut.error
+                  ? formatDirectActionReply(
+                      [{ toolName: "playYoutubeVideo", args: ytArgs }],
+                      [{ result: ytOut }]
+                    )
+                  : ytOut?.message || fullText || "✓ تم فتح يوتيوب في المقدمة يا باشا!";
               socket.emit("ai_stream_chunk", {
                 chunk: "",
                 fullText,
@@ -742,12 +822,18 @@ export function setupSocketHandler(io) {
               });
             }
 
-            let totalTokens = null;
+            if (!fullText && executedTools.length > 0) {
+              const directReply = resolveDirectActionReply(executedTools);
+              if (directReply) {
+                fullText = directReply;
+                socket.emit("ai_stream_chunk", { chunk: directReply, fullText });
+              }
+            }
+
+            let usagePayload = makeZeroUsagePayload();
             try {
               const usage = await result.usage;
-              if (usage && typeof usage.totalTokens === "number") {
-                totalTokens = usage.totalTokens;
-              }
+              usagePayload = buildUsagePayload(usage);
             } catch (_) {}
 
             streamSucceeded = true;
@@ -756,12 +842,13 @@ export function setupSocketHandler(io) {
               model: currentModel,
               executedTools,
               pendingAction,
+              ...usagePayload,
               debugTrace: {
                 heardText: payload?.rawHeardText || prompt,
                 cleanText: effectiveText,
                 domain: effectiveDomain,
                 model: currentModel,
-                tokens: totalTokens ?? "auto",
+                tokens: usagePayload.tokens,
               },
             });
             break;
@@ -770,11 +857,22 @@ export function setupSocketHandler(io) {
           console.error(`[AI Execution Error on ${currentModel}]:`, err.message);
           if (executedTools.length > 0) {
             const lastToolMsg = executedTools[executedTools.length - 1]?.result?.message;
+            const directReply = !fullText ? resolveDirectActionReply(executedTools) : null;
+            const usagePayload = makeZeroUsagePayload();
             console.warn(`[AI Stream Catch] Error after executing ${executedTools.length} tool(s). Returning executed tool result without fallback re-execution.`);
             socket.emit("ai_stream_done", {
-              text: fullText || lastToolMsg || "تم تنفيذ الأداة بنجاح.",
+              text: fullText || directReply || lastToolMsg || "تم تنفيذ الأداة بنجاح.",
+              model: currentModel,
               executedTools,
               pendingAction,
+              ...usagePayload,
+              debugTrace: {
+                heardText: payload?.rawHeardText || prompt,
+                cleanText: effectiveText,
+                domain: effectiveDomain,
+                model: currentModel,
+                tokens: usagePayload.tokens,
+              },
             });
             break;
           }
@@ -923,9 +1021,23 @@ export function setupSocketHandler(io) {
             });
           }
 
+          let hitlUsagePayload = makeZeroUsagePayload();
+          try {
+            hitlUsagePayload = buildUsagePayload(await result.usage);
+          } catch (_) {}
+
           socket.emit("ai_stream_done", {
             text: fullText || lastToolResult?.message || "تمت معالجة الطلب.",
+            model: pending.targetModel || "gemini-3.1-flash-lite",
             executedTools,
+            ...hitlUsagePayload,
+            debugTrace: {
+              heardText: pending.prompt || "",
+              cleanText: pending.prompt || "",
+              domain: pending.domain || "general",
+              model: pending.targetModel || "gemini-3.1-flash-lite",
+              tokens: hitlUsagePayload.tokens,
+            },
           });
           return;
         }
@@ -959,6 +1071,7 @@ export function setupSocketHandler(io) {
                 result: execResult,
               },
             ],
+            ...makeZeroUsagePayload(),
           });
         } else {
           const errReason = typeof execResult?.error === "object" ? execResult.error?.reason : execResult?.error;

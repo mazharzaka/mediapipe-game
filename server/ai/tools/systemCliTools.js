@@ -548,3 +548,423 @@ export const listOrKillProcess = tool({
     });
   },
 });
+
+const APP_CLOSE_PROCESS_MAP = {
+  calculator: ['CalculatorApp', 'Calculator', 'calc', 'win32calc'],
+  calculatorapp: ['CalculatorApp', 'Calculator', 'calc', 'win32calc'],
+  calc: ['CalculatorApp', 'Calculator', 'calc', 'win32calc'],
+  حاسبه: ['CalculatorApp', 'Calculator', 'calc', 'win32calc'],
+  الحاسبه: ['CalculatorApp', 'Calculator', 'calc', 'win32calc'],
+  'اله حاسبه': ['CalculatorApp', 'Calculator', 'calc', 'win32calc'],
+  'الاله الحاسبه': ['CalculatorApp', 'Calculator', 'calc', 'win32calc'],
+  notepad: ['Notepad'],
+  نوتباد: ['Notepad'],
+  النوتباد: ['Notepad'],
+  'نوت باد': ['Notepad'],
+  'النوت باد': ['Notepad'],
+  مفكره: ['Notepad'],
+  المفكره: ['Notepad'],
+  'vs code': ['Code'],
+  vscode: ['Code'],
+  code: ['Code'],
+  'في اس كود': ['Code'],
+  الكود: ['Code'],
+  chrome: ['chrome'],
+  'google chrome': ['chrome'],
+  كروم: ['chrome'],
+  'جوجل كروم': ['chrome'],
+  edge: ['msedge'],
+  msedge: ['msedge'],
+  'microsoft edge': ['msedge'],
+  ايدج: ['msedge'],
+  firefox: ['firefox'],
+  فايرفوكس: ['firefox'],
+  brave: ['brave'],
+  بريف: ['brave'],
+  terminal: ['WindowsTerminal', 'cmd'],
+  windowsterminal: ['WindowsTerminal', 'cmd'],
+  wt: ['WindowsTerminal', 'cmd'],
+  تيرمينال: ['WindowsTerminal', 'cmd'],
+  التيرمينال: ['WindowsTerminal', 'cmd'],
+  تيرمنال: ['WindowsTerminal', 'cmd'],
+  'task manager': ['Taskmgr'],
+  taskmgr: ['Taskmgr'],
+  'تاسك مانجر': ['Taskmgr'],
+  'التاسك مانجر': ['Taskmgr'],
+  'مدير المهام': ['Taskmgr'],
+  telegram: ['Telegram'],
+  تيليجرام: ['Telegram'],
+  التيليجرام: ['Telegram'],
+  تلجرام: ['Telegram'],
+  التلجرام: ['Telegram'],
+  excel: ['EXCEL'],
+  اكسيل: ['EXCEL'],
+  الاكسيل: ['EXCEL'],
+  word: ['WINWORD'],
+  winword: ['WINWORD'],
+  وورد: ['WINWORD'],
+  الوورد: ['WINWORD'],
+  powerpoint: ['POWERPNT'],
+  powerpnt: ['POWERPNT'],
+  باوربوينت: ['POWERPNT'],
+  acrobat: ['Acrobat', 'AcroRd32'],
+  'adobe reader': ['Acrobat', 'AcroRd32'],
+  acrord32: ['Acrobat', 'AcroRd32'],
+  اكروبات: ['Acrobat', 'AcroRd32'],
+  magnifier: ['Magnify'],
+  magnify: ['Magnify'],
+  مكبر: ['Magnify'],
+  المكبر: ['Magnify'],
+};
+
+const PROTECTED_HOST_PROCESSES = new Set([
+  'explorer',
+  'node',
+  'antigravity',
+  'antigravity ide',
+  'svchost',
+  'csrss',
+  'wininit',
+  'winlogon',
+  'services',
+  'lsass',
+  'smss',
+  'dwm',
+  'system',
+  'idle',
+  'powershell',
+  'pwsh',
+  'conhost',
+]);
+
+function normalizeCloseAppKey(name) {
+  return String(name || '')
+    .replace(/[\u064B-\u065F\u0640]/g, '')
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/[ة]/g, 'ه')
+    .replace(/\.exe$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function runEncodedPowerShell(psScript, timeoutMs = 6000) {
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+      { timeout: timeoutMs },
+      (err, stdout, stderr) => {
+        resolve({
+          err,
+          stdout: String(stdout || '').trim(),
+          stderr: String(stderr || '').trim(),
+        });
+      }
+    );
+  });
+}
+
+/**
+ * AI Tool: Close an active open file window or running Windows application (Win10 & Win11 compatible)
+ */
+export const closeTarget = tool({
+  description:
+    'إغلاق ملف مفتوح أو تطبيق نشط بالاسم (لأوامر اقفله أو خلاص خلصت أو يلا اقفل). يغلق نافذة الملف فقط دون إغلاق باقي المتصفح أو يغلق التطبيق عبر Stop-Process.',
+  inputSchema: z.object({
+    targetName: z
+      .string()
+      .describe('اسم الملف المفتوح (مثل carvan.pdf أو Book1.xlsx) أو اسم التطبيق (مثل Calculator أو Notepad)'),
+    targetType: z
+      .enum(['file', 'app'])
+      .describe('نوع الهدف المراد إغلاقه: file لملف مفتوح، أو app لتطبيق'),
+  }),
+  execute: async ({ targetName, targetType }) => {
+    const rawTarget = String(targetName || '').trim();
+    if (!rawTarget) {
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'invalid_input',
+        targetName: rawTarget,
+        targetType,
+        error: {
+          code: 'EMPTY_CLOSE_TARGET',
+          reason: 'لم يتم تحديد اسم الملف أو التطبيق المراد إغلاقه.',
+          recoveryHint: 'مرّر اسم الملف أو التطبيق في targetName.',
+        },
+        message: 'مش واضح إيه اللي عايزني أقفله يا ريس',
+      });
+    }
+
+    if (targetType === 'app') {
+      const normKey = normalizeCloseAppKey(rawTarget);
+
+      // Safe File Explorer folder-window close without killing the Windows desktop shell
+      if (['explorer', 'file explorer', 'ملفات', 'الملفات'].includes(normKey)) {
+        const explorerPs = [
+          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+          '$wins = @((New-Object -ComObject Shell.Application).Windows())',
+          'if ($wins.Count -eq 0) { Write-Output "NOT_FOUND|0|"; exit 0 }',
+          '$c = 0',
+          'foreach ($w in $wins) { try { $w.Quit(); $c++ } catch {} }',
+          'if ($c -gt 0) { Write-Output ("CLOSED|" + $c + "|Explorer") } else { Write-Output "NOT_FOUND|0|" }',
+        ].join('\n');
+        const { stdout } = await runEncodedPowerShell(explorerPs);
+        const [status = '', countStr = '0'] = stdout.split('|');
+        const closedCount = Number(countStr) || 0;
+        if (status === 'CLOSED' && closedCount > 0) {
+          return buildToolResult({
+            success: true,
+            verified: true,
+            state: 'closed',
+            targetName: rawTarget,
+            targetType: 'app',
+            closedCount,
+            message: `تم إغلاق نوافذ مستكشف الملفات بنجاح.`,
+          });
+        }
+        return buildToolResult({
+          success: false,
+          verified: false,
+          state: 'not_running',
+          targetName: rawTarget,
+          targetType: 'app',
+          closedCount: 0,
+          error: {
+            code: 'APP_NOT_RUNNING',
+            reason: `لا توجد نافذة مفتوحة لمستكشف الملفات.`,
+            recoveryHint: 'تأكد من وجود مجلد مفتوح حالياً.',
+          },
+          message: `التطبيق "${rawTarget}" مش مفتوح قدامي حالياً يا ريس`,
+        });
+      }
+
+      const mappedNames = APP_CLOSE_PROCESS_MAP[normKey] || null;
+      if (!mappedNames && PROTECTED_HOST_PROCESSES.has(normKey)) {
+        return buildToolResult({
+          success: false,
+          verified: false,
+          state: 'protected',
+          targetName: rawTarget,
+          targetType: 'app',
+          error: {
+            code: 'PROTECTED_PROCESS',
+            reason: `العملية "${rawTarget}" محمية ولا يمكن إغلاقها تلقائياً.`,
+            recoveryHint: 'حدد اسم تطبيق مستخدم عادي لإغلاقه.',
+          },
+          message: `مقدرش أقفل "${rawTarget}" لأنه عملية أساسية شغالة حالياً يا ريس`,
+        });
+      }
+
+      let appPs;
+      if (mappedNames) {
+        const psArray = mappedNames.map((n) => `'${n.replace(/'/g, "''")}'`).join(',');
+        appPs = [
+          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+          `$procs = @(Get-Process -Name @(${psArray}) -ErrorAction SilentlyContinue)`,
+          'if ($procs.Count -eq 0) { Write-Output "NOT_FOUND|0|"; exit 0 }',
+          '$closed = 0',
+          '$names = New-Object System.Collections.Generic.List[string]',
+          'foreach ($p in $procs) {',
+          '  try {',
+          '    Stop-Process -Id $p.Id -Force -ErrorAction Stop',
+          '    $closed++',
+          '    if (-not $names.Contains($p.ProcessName)) { $names.Add($p.ProcessName) }',
+          '  } catch {}',
+          '}',
+          'if ($closed -gt 0) { Write-Output ("CLOSED|" + $closed + "|" + ($names -join ",")) } else { Write-Output "FAILED|0|" }',
+        ].join('\n');
+      } else {
+        const safeStem = path.basename(rawTarget).replace(/\.exe$/i, '').replace(/'/g, "''").trim();
+        const protectedList = Array.from(PROTECTED_HOST_PROCESSES)
+          .map((n) => `'${n}'`)
+          .join(',');
+        appPs = [
+          '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+          `$stem = '${safeStem}'`,
+          `$protected = @(${protectedList})`,
+          '$procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {',
+          '  ($protected -notcontains $_.ProcessName.ToLower()) -and',
+          '  ($_.ProcessName -ieq $stem -or ($stem.Length -ge 3 -and $_.ProcessName -ilike "*$stem*"))',
+          '})',
+          'if ($procs.Count -eq 0) { Write-Output "NOT_FOUND|0|"; exit 0 }',
+          '$closed = 0',
+          '$names = New-Object System.Collections.Generic.List[string]',
+          'foreach ($p in $procs) {',
+          '  try {',
+          '    Stop-Process -Id $p.Id -Force -ErrorAction Stop',
+          '    $closed++',
+          '    if (-not $names.Contains($p.ProcessName)) { $names.Add($p.ProcessName) }',
+          '  } catch {}',
+          '}',
+          'if ($closed -gt 0) { Write-Output ("CLOSED|" + $closed + "|" + ($names -join ",")) } else { Write-Output "FAILED|0|" }',
+        ].join('\n');
+      }
+
+      const { stdout, stderr } = await runEncodedPowerShell(appPs);
+      const [status = '', countStr = '0', matchedProcs = ''] = stdout.split('|');
+      const closedCount = Number(countStr) || 0;
+
+      if (status === 'CLOSED' && closedCount > 0) {
+        return buildToolResult({
+          success: true,
+          verified: true,
+          state: 'closed',
+          targetName: rawTarget,
+          targetType: 'app',
+          closedCount,
+          closedProcesses: matchedProcs ? matchedProcs.split(',') : [],
+          message: `تم إغلاق تطبيق "${rawTarget}" بنجاح.`,
+        });
+      }
+
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'not_running',
+        targetName: rawTarget,
+        targetType: 'app',
+        closedCount: 0,
+        error: {
+          code: status === 'FAILED' ? 'APP_CLOSE_FAILED' : 'APP_NOT_RUNNING',
+          reason: stderr || `لا توجد عملية مفتوحة مطابقة للتطبيق "${rawTarget}".`,
+          recoveryHint: 'تأكد من أن التطبيق مفتوح حالياً على النظام.',
+        },
+        message: `البرنامج "${rawTarget}" مش مفتوح قدامي حالياً يا ريس`,
+      });
+    }
+
+    // targetType === 'file': extract base name without extension and close ONLY windows matching MainWindowTitle
+    const baseName = path.basename(rawTarget);
+    const parsedName = path.parse(baseName);
+    const baseStem = (parsedName.name || baseName).trim();
+
+    if (!baseStem) {
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'invalid_input',
+        targetName: rawTarget,
+        targetType: 'file',
+        error: {
+          code: 'INVALID_FILE_NAME',
+          reason: 'اسم الملف غير صالح.',
+          recoveryHint: 'مرّر اسم ملف صالح لإغلاق نافذته.',
+        },
+        message: 'الملف مش مفتوح قدامي حالياً يا ريس',
+      });
+    }
+
+    const escapedStem = baseStem.replace(/'/g, "''");
+    const encodedUriStem = encodeURIComponent(baseStem).replace(/'/g, "''");
+
+    const filePs = [
+      '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+      'Add-Type -TypeDefinition @"',
+      'using System;',
+      'using System.Text;',
+      'using System.Runtime.InteropServices;',
+      'public class ZazaFileWinCloser {',
+      '  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);',
+      '  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);',
+      '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+      '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);',
+      '  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLength(IntPtr hWnd);',
+      '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);',
+      '  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);',
+      '  public const uint WM_CLOSE = 0x0010;',
+      '}',
+      '"@',
+      `$needle = '${escapedStem}'`,
+      `$needleUri = '${encodedUriStem}'`,
+      '$matched = New-Object System.Collections.Generic.List[string]',
+      '$closedHandles = New-Object System.Collections.Generic.HashSet[long]',
+      'Get-Process -ErrorAction SilentlyContinue | Where-Object {',
+      '  $_.MainWindowHandle -ne 0 -and',
+      '  $_.ProcessName -notin @("Antigravity", "Antigravity IDE") -and',
+      '  $_.MainWindowTitle -and (',
+      '    $_.MainWindowTitle.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or',
+      '    $_.MainWindowTitle.IndexOf($needleUri, [System.StringComparison]::OrdinalIgnoreCase) -ge 0',
+      '  )',
+      '} | ForEach-Object {',
+      '  $hVal = $_.MainWindowHandle.ToInt64()',
+      '  if ($closedHandles.Add($hVal)) {',
+      '    $ok = $_.CloseMainWindow()',
+      '    if (-not $ok) {',
+      '      [ZazaFileWinCloser]::PostMessage($_.MainWindowHandle, [ZazaFileWinCloser]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null',
+      '    }',
+      '    $matched.Add("$($_.ProcessName):$($_.MainWindowTitle)")',
+      '  }',
+      '}',
+      '$cb = [ZazaFileWinCloser+EnumWindowsProc]{',
+      '  param([IntPtr]$hWnd, [IntPtr]$lParam)',
+      '  if (-not [ZazaFileWinCloser]::IsWindowVisible($hWnd)) { return $true }',
+      '  $len = [ZazaFileWinCloser]::GetWindowTextLength($hWnd)',
+      '  if ($len -le 0) { return $true }',
+      '  $sb = New-Object System.Text.StringBuilder ($len + 1)',
+      '  [ZazaFileWinCloser]::GetWindowText($hWnd, $sb, $sb.Capacity) | Out-Null',
+      '  $title = $sb.ToString()',
+      '  if (',
+      '    $title.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or',
+      '    $title.IndexOf($needleUri, [System.StringComparison]::OrdinalIgnoreCase) -ge 0',
+      '  ) {',
+      '    $hVal = $hWnd.ToInt64()',
+      '    if (-not $closedHandles.Contains($hVal)) {',
+      '      $procId = [uint32]0',
+      '      [ZazaFileWinCloser]::GetWindowThreadProcessId($hWnd, [ref]$procId) | Out-Null',
+      '      $proc = Get-Process -Id $procId -ErrorAction SilentlyContinue',
+      '      $pName = if ($proc) { $proc.ProcessName } else { "Window" }',
+      '      if ($pName -notin @("Antigravity", "Antigravity IDE")) {',
+      '        $closedHandles.Add($hVal) | Out-Null',
+      '        [ZazaFileWinCloser]::PostMessage($hWnd, [ZazaFileWinCloser]::WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null',
+      '        $matched.Add("${pName}:${title}")',
+      '      }',
+      '    }',
+      '  }',
+      '  return $true',
+      '}',
+      '[ZazaFileWinCloser]::EnumWindows($cb, [IntPtr]::Zero) | Out-Null',
+      'if ($matched.Count -gt 0) {',
+      '  Write-Output ("CLOSED|" + $matched.Count + "|" + ($matched -join ";;"))',
+      '} else {',
+      '  Write-Output "NOT_FOUND|0|"',
+      '}',
+    ].join('\n');
+
+    const { stdout } = await runEncodedPowerShell(filePs);
+    const [status = '', countStr = '0', windowsRaw = ''] = stdout.split('|');
+    const closedCount = Number(countStr) || 0;
+
+    if (status === 'CLOSED' && closedCount > 0) {
+      return buildToolResult({
+        success: true,
+        verified: true,
+        state: 'closed',
+        targetName: rawTarget,
+        targetType: 'file',
+        baseStem,
+        closedCount,
+        closedWindows: windowsRaw ? windowsRaw.split(';;') : [],
+        message: `تم إغلاق نافذة الملف "${baseName}" بنجاح.`,
+      });
+    }
+
+    return buildToolResult({
+      success: false,
+      verified: false,
+      state: 'not_open',
+      targetName: rawTarget,
+      targetType: 'file',
+      baseStem,
+      closedCount: 0,
+      error: {
+        code: 'FILE_WINDOW_NOT_OPEN',
+        reason: `لم يتم العثور على أي نافذة مفتوحة تحتوي على "${baseStem}" في عنوانها.`,
+        recoveryHint: 'تأكد من أن الملف مفتوح حالياً في نافذة على الشاشة.',
+      },
+      message: 'الملف مش مفتوح قدامي حالياً يا ريس',
+    });
+  },
+});

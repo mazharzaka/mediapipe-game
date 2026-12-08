@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { getSystemStatus } from '../services/systemService.js';
 import { buildToolResult } from './utils/windowsShell.js';
 import { controlMagnifier } from '../tools/relaxTools.js';
-import { openApplication, runTerminalCommand, listOrKillProcess } from './tools/systemCliTools.js';
+import { openApplication, runTerminalCommand, listOrKillProcess, closeTarget } from './tools/systemCliTools.js';
 import { controlPower } from './tools/powerTools.js';
 import { playYoutubeVideo, controlMediaPlayback } from './tools/youtubeTools.js';
 import { openBrowserUrl, browserTabAction } from './tools/browserTools.js';
@@ -42,6 +42,7 @@ export const aiTools = {
   controlMagnifier,
   // 5. System & CLI
   openApplication,
+  closeTarget,
   runTerminalCommand,
   listOrKillProcess,
   // 6. Power & Status
@@ -59,6 +60,7 @@ export {
   captureAndAnalyzeScreen,
   controlMagnifier,
   openApplication,
+  closeTarget,
   runTerminalCommand,
   listOrKillProcess,
   controlPower,

@@ -4,6 +4,7 @@ import os from 'os';
 import { z } from 'zod';
 import { generateObjectWithFallback } from './llmClient.js';
 import { isSpatialOrVisualScreenIntent } from './fastPath.js';
+import { hasExplicitPowerTarget } from './semanticRouter.js';
 
 // In-Memory Cache for Desktop files (30 seconds TTL)
 let cachedDesktopFiles = null;
@@ -314,6 +315,15 @@ function applyDeterministicOverrides(normalizedText, routeObj) {
     out.requiresConfirmation = true;
   }
 
+  // Guard against misclassifying open/contextual close phrases ("خلاص خلصت", "اقفله", "يلا اقفل") as PC power shutdown
+  if (out.domain === 'power' && !hasExplicitPowerTarget(normalizedText)) {
+    out.domain = 'file_office';
+    out.complexity = 'simple';
+    out.requiresConfirmation = false;
+    out.cleanText = normalizedText;
+    delete out.directCall;
+  }
+
   // Enforce single-action commands in youtube, browser, power, file_office to ALWAYS be 'simple' -> gemini-3.1-flash-lite
   // regardless of sentence length, unless genuinely chaining 2+ distinct cross-tool actions
   if (['youtube', 'browser', 'power', 'file_office'].includes(out.domain)) {
@@ -437,9 +447,9 @@ export function filterToolsByDomain(allTools, domain, complexity) {
   const domainToolMap = {
     youtube: ['playYoutubeVideo', 'controlMediaPlayback'],
     browser: ['openBrowserUrl', 'browserTabAction'],
-    file_office: ['updateExcelCell', 'fileOperation'],
+    file_office: ['updateExcelCell', 'fileOperation', 'closeTarget'],
     vision: ['captureAndAnalyzeScreen', 'controlMagnifier', 'browserTabAction'],
-    system_cli: ['openApplication', 'runTerminalCommand', 'listOrKillProcess'],
+    system_cli: ['openApplication', 'closeTarget', 'runTerminalCommand', 'listOrKillProcess'],
     power: ['controlPower', 'controlMediaPlayback'],
   };
 

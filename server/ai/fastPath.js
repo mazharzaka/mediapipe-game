@@ -2,6 +2,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
+import { getAlias } from "./memoryStore.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -192,12 +193,92 @@ export function stripWakeWord(text) {
   return trimmed;
 }
 
+function buildAliasFastPathMatch(aliasRow) {
+  if (!aliasRow || !aliasRow.target_value) return null;
+  const aliasName = aliasRow.alias;
+  const tType = String(aliasRow.target_type || "auto").toLowerCase().trim();
+  const tVal = String(aliasRow.target_value).trim();
+  const reply = aliasRow.reply_text || `فتحتلك ${aliasName} يا باشا.`;
+
+  // Allow environment variable overrides specifically for default "erp" alias if set
+  if (aliasName === "erp" || aliasName === "ايه ار بي") {
+    const envUrl = (process.env.ERP_URL || "").trim();
+    const envPath = (process.env.ERP_PATH || "").trim();
+    if (envUrl && tVal === "https://erp.example.com") {
+      return { type: "url", url: envUrl, alias: aliasName, tokensUsed: 0, reply };
+    }
+    if (envPath && tVal === "https://erp.example.com") {
+      return {
+        type: "executable",
+        executable: envPath,
+        appName: "ERP",
+        alias: aliasName,
+        tokensUsed: 0,
+        reply,
+      };
+    }
+  }
+
+  if (tType === "url" || (tType === "auto" && /^https?:\/\//i.test(tVal))) {
+    return { type: "url", url: tVal, alias: aliasName, tokensUsed: 0, reply };
+  }
+  if (tType === "app") {
+    return { type: "app", appName: tVal, alias: aliasName, tokensUsed: 0, reply };
+  }
+  if (tType === "executable" || (tType === "auto" && /\.exe$/i.test(tVal))) {
+    return {
+      type: "executable",
+      executable: tVal,
+      appName: aliasName,
+      alias: aliasName,
+      tokensUsed: 0,
+      reply,
+    };
+  }
+  if (tType === "powershell") {
+    return { type: "powershell", script: tVal, alias: aliasName, tokensUsed: 0, reply };
+  }
+  // "file" or "folder" or fallback path
+  return { type: "folder", path: tVal, alias: aliasName, tokensUsed: 0, reply };
+}
+
+function matchUserAliasCommand(lower) {
+  // 1. Verb-first ("افتح X", "شغل X", "هات X", "open X", "run X")
+  let candidate = null;
+  const verbMatch = lower.match(/^(?:افتح|شغل|هات|جيب|open|run|launch)\s+(.+)$/i);
+  if (verbMatch) {
+    candidate = verbMatch[1].replace(/^ال\s+/, "ال").trim();
+  } else {
+    // 2. Noun-first ("X افتحه", "X شغله")
+    const nounMatch = lower.match(/^(.+?)\s+(?:افتحه|افتحها|شغله|شغلها|افتح|شغل)$/i);
+    if (nounMatch) {
+      candidate = nounMatch[1].replace(/^ال\s+/, "ال").trim();
+    }
+  }
+
+  if (candidate) {
+    const aliasRow = getAlias(candidate);
+    if (aliasRow) {
+      return buildAliasFastPathMatch(aliasRow);
+    }
+  }
+
+  // 3. Direct bare alias phrase if explicitly saved in user_aliases
+  const directRow = getAlias(lower);
+  if (directRow) {
+    return buildAliasFastPathMatch(directRow);
+  }
+
+  return null;
+}
+
 /**
  * Zero-Token Local Fast Path Matcher:
- * Matches direct single-intent media, volume & scroll commands in Egyptian Arabic / English
+ * Matches literal user_aliases and deterministic single-intent literal media/OS commands ONLY
  * without consuming any Gemini or Groq API quota (< 10ms, 0 tokens).
+ * Context-dependent or open colloquial phrases pass directly to the LLM with [Active Context].
  */
-export function matchZeroTokenFastPath(rawPrompt) {
+export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
   if (!rawPrompt || typeof rawPrompt !== "string") return null;
 
   // Strip optional ZAZA wake word first before diacritic/alef normalization
@@ -240,6 +321,12 @@ export function matchZeroTokenFastPath(rawPrompt) {
   }
 
   const lower = cleaned.toLowerCase();
+
+  // 0. Check SQLite user_aliases first (0 tokens, literal saved aliases only)
+  const aliasMatch = matchUserAliasCommand(lower);
+  if (aliasMatch) {
+    return aliasMatch;
+  }
 
   // 1. Volume Up
   if (["علي الصوت", "علي", "زود الصوت", "ارفع الصوت", "علي شويه", "علي الصوت شويه"].includes(lower)) {
@@ -351,13 +438,56 @@ export function matchZeroTokenFastPath(rawPrompt) {
     };
   }
 
-  // 7. Lock Screen
+  // 7. Power Commands: Lock Screen & Explicit-Target-Only Shutdown / Restart
+  // Never match bare "اقفل" or pronouns ("اقفله", "اقفلها") as computer power commands.
   if (["اقفل الشاشه", "اعمل لوك", "لوك", "lock", "lock screen"].includes(lower)) {
     return {
       type: "power",
       action: "lock",
       tokensUsed: 0,
       reply: "قفلتلك الشاشة يا باشا.",
+    };
+  }
+  if (
+    [
+      "اقفل الجهاز",
+      "اقفل الكمبيوتر",
+      "اطفي الجهاز",
+      "اطفي الكمبيوتر",
+      "طفي الجهاز",
+      "طفي الكمبيوتر",
+      "ايقاف تشغيل الجهاز",
+      "ايقاف تشغيل الكمبيوتر",
+      "shutdown",
+    ].includes(lower)
+  ) {
+    return {
+      type: "power",
+      action: "shutdown",
+      requiresConfirmation: true,
+      tokensUsed: 0,
+      reply: "أمر إيقاف تشغيل الكمبيوتر يتطلب تأكيدك الصريح أولاً.",
+    };
+  }
+  if (
+    [
+      "اعمل ريستارت للجهاز",
+      "اعمل ريستارت للكمبيوتر",
+      "ريستارت للجهاز",
+      "ريستارت للكمبيوتر",
+      "رستر الجهاز",
+      "رستر الكمبيوتر",
+      "اعاده تشغيل الجهاز",
+      "اعاده تشغيل الكمبيوتر",
+      "restart",
+    ].includes(lower)
+  ) {
+    return {
+      type: "power",
+      action: "restart",
+      requiresConfirmation: true,
+      tokensUsed: 0,
+      reply: "أمر إعادة تشغيل الكمبيوتر يتطلب تأكيدك الصريح أولاً.",
     };
   }
 

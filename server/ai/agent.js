@@ -1,4 +1,5 @@
 import { spawn } from "child_process";
+import path from "path";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createGroq } from "@ai-sdk/groq";
 import { streamText, generateText, stepCountIs, tool } from "ai";
@@ -9,15 +10,23 @@ import { resolveSmartUrl, normalizeTabTargetTitle } from "./tools/browserTools.j
 import { buildToolResult } from "./utils/windowsShell.js";
 import { matchZeroTokenFastPath, tryFastPath } from "./fastPath.js";
 import { routeSemantic } from "./semanticRouter.js";
+import {
+  addMessage,
+  getSlidingWindowContext,
+  recordToolExecutionState,
+  formatActiveStatePromptLine,
+  searchFileIndex,
+  SLIDING_WINDOW_LIMIT,
+} from "./memoryStore.js";
 import * as nutService from "../services/nutService.js";
 
-const SYSTEM_PROMPT = `أنت "ظاظا"، مساعد تحكم بالكمبيوتر (Tool-Only).
-رد بالعامية المصرية المختصرة (5-10 كلمات، بلا إيموجي).
-نفّذ دائماً بأداة مناسبة (للرامات وحالة الجهاز استخدم getSystemStatus فقط)، أو استدعِ reportUnsupportedTask للطلبات الخارجة عن الأدوات.`;
+const SYSTEM_PROMPT = `أنت "ظاظا"، مساعد تحكم بالكمبيوتر (Tool-Only). رد بالعامية المصرية المختصرة (5-10 كلمات، بلا إيموجي).
+نفّذ بأداة مناسبة (للرامات وحالة الجهاز: getSystemStatus فقط)، أو reportUnsupportedTask لغير المدعوم.
+لإغلاق أو إنهاء العمل الحالي ("خلاص انا خلصت"، "اقفله"، "يلا اقفل") استخرج الهدف من [Active Context] واستدعِ closeTarget مباشرة. لا تستخدم controlPower إلا بذكر الجهاز صراحةً.`;
 
 export const reportUnsupportedTask = tool({
   description:
-    "استدعِ هذه الأداة للطلبات الخارجة عن الأدوات المتاحة (مثل فحص توكنز Antigravity، برمجة لعبة، أو سؤال معلوماتي عام).",
+    "استدعِها للطلبات الخارجة عن الأدوات المتاحة (سؤال عام أو برمجة).",
   inputSchema: z.object({
     requestedAction: z.string().describe("الطلب"),
     reason: z.string().describe("السبب"),
@@ -46,9 +55,9 @@ function compactToolDescriptions(tools) {
     const desc = String(toolObj.description || "");
     const firstSentence = desc.split(/[.。\n]/)[0].trim();
     const shortDesc =
-      firstSentence.length > 0 && firstSentence.length <= 180
+      firstSentence.length > 0 && firstSentence.length <= 80
         ? firstSentence
-        : desc.slice(0, 180).trim();
+        : desc.slice(0, 80).trim();
     compacted[name] = {
       ...toolObj,
       description: shortDesc || name,
@@ -71,7 +80,8 @@ function withMandatoryTools(tools, domain = null) {
 function formatMessages(history, prompt) {
   const messages = [];
   if (Array.isArray(history)) {
-    for (const msg of history) {
+    const cappedHistory = history.slice(-(SLIDING_WINDOW_LIMIT - 1));
+    for (const msg of cappedHistory) {
       if (msg && msg.role && msg.content) {
         messages.push({
           role: msg.role === "user" ? "user" : "assistant",
@@ -81,7 +91,88 @@ function formatMessages(history, prompt) {
     }
   }
   messages.push({ role: "user", content: String(prompt) });
-  return messages;
+  return messages.slice(-SLIDING_WINDOW_LIMIT);
+}
+
+/**
+ * Prepares the context-engineered messages (max 6 live messages via Sliding Window)
+ * and System Prompt (with 2-line compacted summary, Active State pronoun hint,
+ * and Just-in-Time Top-5 file_index results ONLY when file_office box is selected).
+ */
+export function buildAgentContext({
+  sessionId = "default",
+  prompt,
+  history = [],
+  baseSystem = SYSTEM_PROMPT,
+  isFileOfficeBox = false,
+  persistUserMessage = true,
+}) {
+  const sid = String(sessionId || "default").trim() || "default";
+  let messages = [];
+  let summary = null;
+
+  if (persistUserMessage) {
+    // Seed external history only if this SQLite session has zero stored messages
+    const existingWindow = getSlidingWindowContext(sid, SLIDING_WINDOW_LIMIT);
+    if (existingWindow.totalStoredMessages === 0 && Array.isArray(history) && history.length > 0) {
+      for (const msg of history) {
+        if (msg?.role && msg?.content) {
+          addMessage(sid, msg.role, String(msg.content));
+        }
+      }
+    }
+
+    addMessage(sid, "user", String(prompt));
+    const windowCtx = getSlidingWindowContext(sid, SLIDING_WINDOW_LIMIT);
+    messages = windowCtx.messages;
+    summary = windowCtx.summary;
+
+    if (messages.length === 0) {
+      messages = [{ role: "user", content: String(prompt) }];
+    }
+  } else {
+    const windowCtx = getSlidingWindowContext(sid, SLIDING_WINDOW_LIMIT - 1);
+    summary = windowCtx.summary;
+    const prior =
+      Array.isArray(history) && history.length > 0
+        ? history
+        : windowCtx.messages;
+    messages = formatMessages(prior, prompt);
+  }
+
+  // Enforce strict <= 6 live messages guarantee
+  if (messages.length > SLIDING_WINDOW_LIMIT) {
+    messages = messages.slice(-SLIDING_WINDOW_LIMIT);
+  }
+
+  const systemParts = [baseSystem];
+
+  if (summary) {
+    systemParts.push(`[ملخص المحادثة السابقة]\n${summary}`);
+  }
+
+  const activeLine = formatActiveStatePromptLine(sid);
+  if (activeLine) {
+    systemParts.push(activeLine);
+  }
+
+  let jitFiles = [];
+  if (isFileOfficeBox) {
+    jitFiles = searchFileIndex(prompt, 5);
+    if (jitFiles.length > 0) {
+      const filesLine = jitFiles.map((f) => `${f.name} -> ${f.path}`).join(" | ");
+      systemParts.push(`[JIT Matched Files (Top ${jitFiles.length}): ${filesLine}]`);
+    }
+  }
+
+  return {
+    sessionId: sid,
+    messages,
+    system: systemParts.join("\n"),
+    summary,
+    activeLine,
+    jitFiles,
+  };
 }
 
 export const PRIMARY_TOOL_MODEL = "gemini-3.1-flash-lite";
@@ -111,10 +202,57 @@ export const DIRECT_ACTION_TOOLS = new Set([
   "openBrowserUrl",
   "playYoutubeVideo",
   "openApplication",
+  "closeTarget",
   "controlMediaPlayback",
   "browserTabAction",
   "controlPower",
 ]);
+
+const ZERO_USAGE = Object.freeze({
+  totalTokens: 0,
+  total_tokens: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  promptTokens: 0,
+  completionTokens: 0,
+});
+
+function buildNormalizedUsage(rawUsage = null, steps = null) {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+
+  if (Array.isArray(steps) && steps.length > 0) {
+    for (const s of steps) {
+      const u = s?.usage || s;
+      if (!u || typeof u !== "object") continue;
+      const inT = Number(u.inputTokens ?? u.promptTokens ?? 0) || 0;
+      const outT = Number(u.outputTokens ?? u.completionTokens ?? 0) || 0;
+      const totT =
+        Number(u.totalTokens ?? u.total_tokens ?? inT + outT) || inT + outT;
+      inputTokens += inT;
+      outputTokens += outT;
+      totalTokens += totT;
+    }
+  }
+
+  if (totalTokens === 0 && rawUsage && typeof rawUsage === "object") {
+    inputTokens = Number(rawUsage.inputTokens ?? rawUsage.promptTokens ?? 0) || 0;
+    outputTokens = Number(rawUsage.outputTokens ?? rawUsage.completionTokens ?? 0) || 0;
+    totalTokens =
+      Number(rawUsage.totalTokens ?? rawUsage.total_tokens ?? inputTokens + outputTokens) ||
+      inputTokens + outputTokens;
+  }
+
+  return {
+    totalTokens,
+    total_tokens: totalTokens,
+    inputTokens,
+    outputTokens,
+    promptTokens: inputTokens,
+    completionTokens: outputTokens,
+  };
+}
 
 function pickRandom(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
@@ -160,6 +298,18 @@ export function formatDirectActionReply(toolCalls = [], toolResults = []) {
       `تمام يا باشا، شغّلتلك ${app} حالاً`,
       `عيوني ليك، ${app} جاهز قدامك`,
       `حاضر يا كبير، فتحتلك ${app}`,
+    ]);
+  }
+
+  if (toolName === "closeTarget") {
+    const rawTarget = String(args.targetName || out.targetName || "الهدف");
+    const label = args.targetType === "file" ? path.basename(rawTarget) : rawTarget;
+    return pickRandom([
+      `قفلتلك "${label}" يا ريس`,
+      `تمام يا هندسة، قفلت "${label}" حالاً`,
+      `عيوني ليك، "${label}" اتقفل خلاص`,
+      `حاضر يا باشا، قفلتلك "${label}"`,
+      `أيوه يا كبير، خلصنا وقفلت "${label}"`,
     ]);
   }
 
@@ -241,6 +391,12 @@ function buildSmartStopWhen(maxSteps) {
       const calls = step0?.toolCalls || [];
       const results = step0?.toolResults || [];
       if (calls.length > 0 && results.length === calls.length) {
+        const anyAwaitingConfirmation = results.some((r) => {
+          const out = r?.output ?? r?.result;
+          return out?.requiresConfirmation === true;
+        });
+        if (anyAwaitingConfirmation) return true;
+
         const allDirectAndSucceeded = calls.every((tc, idx) => {
           if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
           const out = results[idx]?.output ?? results[idx]?.result;
@@ -387,13 +543,24 @@ export async function recoverLeakedJsonTools(rawText, filteredTools) {
   }
 
   if (!cleanedText) {
-    const messagesFromTools = recoveredResults
-      .map((r) => r.result?.message || r.result?.analysis)
-      .filter(Boolean);
-    cleanedText =
-      messagesFromTools.length > 0
-        ? messagesFromTools.join("\n")
-        : "تمام يا باشا، نفذت طلبك بنجاح.";
+    const allRecoveredDirectSucceeded =
+      recoveredCalls.length > 0 &&
+      recoveredCalls.every((tc, idx) => {
+        if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
+        const out = recoveredResults[idx]?.result ?? recoveredResults[idx]?.output;
+        return out && out.success !== false && !out.error;
+      });
+    if (allRecoveredDirectSucceeded) {
+      cleanedText = formatDirectActionReply(recoveredCalls, recoveredResults);
+    } else {
+      const messagesFromTools = recoveredResults
+        .map((r) => r.result?.message || r.result?.analysis)
+        .filter(Boolean);
+      cleanedText =
+        messagesFromTools.length > 0
+          ? messagesFromTools.join("\n")
+          : "تمام يا باشا، نفذت طلبك بنجاح.";
+    }
   }
 
   return {
@@ -599,158 +766,270 @@ export function streamAiResponse({
   tools = aiTools,
   maxSteps = 5,
   domain = "system_cli",
+  sessionId = "default",
+  persistMessages = true,
 }) {
+  const effectiveSessionId = String(sessionId || "default").trim() || "default";
+  let resolvedUsage = { ...ZERO_USAGE };
+  let resolveUsagePromise;
+  const usagePromise = new Promise((resolve) => {
+    resolveUsagePromise = resolve;
+  });
+
   const fullStream = (async function* () {
-    // 1. 0-token Greeting Filter
-    const greetingReply = matchGreetingFastPath(prompt);
-    if (greetingReply) {
-      yield { type: "text-delta", text: greetingReply };
-      return;
-    }
-
-    // 2. 0-token FastPath
-    const fastPathMatch = tryFastPath(prompt);
-    if (fastPathMatch) {
-      const fastRes = await executeFastPathMatch(fastPathMatch, tools || aiTools, false);
-      const tc = fastRes.toolCalls?.[0];
-      const tr = fastRes.toolResults?.[0];
-      if (tc) {
-        yield { type: "tool-call", toolName: tc.toolName, args: tc.args, input: tc.input };
+    try {
+      // 1. 0-token Greeting Filter
+      const greetingReply = matchGreetingFastPath(prompt);
+      if (greetingReply) {
+        resolvedUsage = { ...ZERO_USAGE };
+        if (persistMessages) {
+          addMessage(effectiveSessionId, "user", prompt);
+          addMessage(effectiveSessionId, "assistant", greetingReply);
+        }
+        yield { type: "text-delta", text: greetingReply };
+        return;
       }
-      if (tr) {
-        yield { type: "tool-result", toolName: tr.toolName, args: tr.args, input: tr.input, result: tr.result, output: tr.output };
+
+      // 2. 0-token FastPath (User Aliases + Active State + Static Commands)
+      const fastPathMatch = tryFastPath(prompt, { sessionId: effectiveSessionId });
+      if (fastPathMatch) {
+        resolvedUsage = { ...ZERO_USAGE };
+        if (persistMessages) {
+          addMessage(effectiveSessionId, "user", prompt);
+        }
+        const fastRes = await executeFastPathMatch(
+          fastPathMatch,
+          tools || aiTools,
+          false,
+          effectiveSessionId
+        );
+        const tc = fastRes.toolCalls?.[0];
+        const tr = fastRes.toolResults?.[0];
+        if (tc) {
+          yield { type: "tool-call", toolName: tc.toolName, args: tc.args, input: tc.input };
+        }
+        if (tr) {
+          yield { type: "tool-result", toolName: tr.toolName, args: tr.args, input: tr.input, result: tr.result, output: tr.output };
+        }
+        if (fastRes.text) {
+          if (persistMessages) {
+            addMessage(effectiveSessionId, "assistant", fastRes.text);
+          }
+          yield { type: "text-delta", text: fastRes.text };
+        }
+        return;
       }
-      if (fastRes.text) {
-        yield { type: "text-delta", text: fastRes.text };
+
+      if (!isAiConfigured()) {
+        resolvedUsage = { ...ZERO_USAGE };
+        const err = new Error("GOOGLE_GENERATIVE_AI_API_KEY_MISSING");
+        if (onError) onError(err);
+        return;
       }
-      return;
-    }
 
-    if (!isAiConfigured()) {
-      const err = new Error("GOOGLE_GENERATIVE_AI_API_KEY_MISSING");
-      if (onError) onError(err);
-      return;
-    }
-
-    // 3. Semantic Router: Top-3 tools + reportUnsupportedTask, capped history (last 2 messages)
-    let routedTools = tools || aiTools;
-    if (Object.keys(routedTools).length > 3) {
-      const routed = await routeSemantic(prompt, routedTools, 3);
-      if (routed && routed.topToolNames.length > 0) {
-        routedTools = routed.tools;
+      // 3. Semantic Router: Top-3 tools + reportUnsupportedTask
+      let routedTools = tools || aiTools;
+      let routedPrimaryBox = null;
+      if (Object.keys(routedTools).length > 3) {
+        const routed = await routeSemantic(prompt, routedTools, 3);
+        if (routed && routed.topToolNames.length > 0) {
+          routedTools = routed.tools;
+          routedPrimaryBox = routed.primaryDomain || routed.topBoxes?.[0]?.box || null;
+        }
       }
-    }
 
-          const effectiveTools = withMandatoryTools(routedTools, domain);
-          const isChatOnly = domain === "chat";
-          const effectiveSteps = Math.max(2, maxSteps);
-          const prepareStep = isChatOnly ? undefined : buildPrepareStep(domain, effectiveTools);
-          const recentHistory = Array.isArray(history) ? history.slice(-2) : [];
-          const messages = formatMessages(recentHistory, prompt);
+      const isFileOfficeBox =
+        routedPrimaryBox === "file_office" ||
+        (!routedPrimaryBox && domain === "file_office");
 
-          const primaryModel =
-            model && model !== "gemma-4-31b-it" ? model : PRIMARY_TOOL_MODEL;
-          const skipPrimary =
-            domain !== "vision" &&
-            primaryModel === PRIMARY_TOOL_MODEL &&
-            isPrimaryCircuitOpen();
-          const candidateModels =
-            domain === "vision"
-              ? [primaryModel]
-              : skipPrimary
-                ? [...FALLBACK_MODELS]
-                : [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
+      const ctx = buildAgentContext({
+        sessionId: effectiveSessionId,
+        prompt,
+        history,
+        baseSystem: SYSTEM_PROMPT,
+        isFileOfficeBox,
+        persistUserMessage: Boolean(persistMessages),
+      });
 
-          for (let i = 0; i < candidateModels.length; i++) {
-            const targetModel = candidateModels[i];
-            const timeoutMs =
-              domain === "vision" || targetModel !== PRIMARY_TOOL_MODEL
-                ? FALLBACK_TIMEOUT_MS
-                : PRIMARY_TIMEOUT_MS;
+      const effectiveTools = withMandatoryTools(routedTools, domain);
+      const isChatOnly = domain === "chat";
+      const effectiveSteps = Math.max(2, maxSteps);
+      const prepareStep = isChatOnly ? undefined : buildPrepareStep(domain, effectiveTools);
+      const messages = ctx.messages;
 
-            console.log(
-              `[AI Agent] Initializing streamText with model: ${targetModel} (domain: ${domain}, steps: ${effectiveSteps}, tools: ${Object.keys(effectiveTools).length})`
-            );
+      const primaryModel =
+        model && model !== "gemma-4-31b-it" ? model : PRIMARY_TOOL_MODEL;
+      const skipPrimary =
+        domain !== "vision" &&
+        primaryModel === PRIMARY_TOOL_MODEL &&
+        isPrimaryCircuitOpen();
+      const candidateModels =
+        domain === "vision"
+          ? [primaryModel]
+          : skipPrimary
+            ? [...FALLBACK_MODELS]
+            : [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
 
-            let streamError = null;
-            const streamRes = streamText({
-              model: resolveProviderModel(targetModel),
-              system: SYSTEM_PROMPT,
-              messages,
-              tools: effectiveTools,
-              maxSteps: effectiveSteps,
-              maxRetries: 0,
-              stopWhen: buildSmartStopWhen(effectiveSteps),
-              ...(prepareStep ? { prepareStep } : {}),
-              abortSignal: AbortSignal.timeout(timeoutMs),
-              onError: ({ error }) => {
-                streamError = error;
-              },
+      for (let i = 0; i < candidateModels.length; i++) {
+        const targetModel = candidateModels[i];
+        const timeoutMs =
+          domain === "vision" || targetModel !== PRIMARY_TOOL_MODEL
+            ? FALLBACK_TIMEOUT_MS
+            : PRIMARY_TIMEOUT_MS;
+
+        console.log(
+          `[AI Agent] Initializing streamText with model: ${targetModel} (domain: ${domain}, steps: ${effectiveSteps}, tools: ${Object.keys(effectiveTools).length}, msgs: ${messages.length})`
+        );
+
+        let streamError = null;
+        const streamRes = streamText({
+          model: resolveProviderModel(targetModel),
+          system: ctx.system,
+          messages,
+          tools: effectiveTools,
+          maxSteps: effectiveSteps,
+          maxRetries: 0,
+          stopWhen: buildSmartStopWhen(effectiveSteps),
+          ...(prepareStep ? { prepareStep } : {}),
+          abortSignal: AbortSignal.timeout(timeoutMs),
+          onError: ({ error }) => {
+            streamError = error;
+          },
+        });
+
+        let receivedText = false;
+        let streamedAssistantText = "";
+        const collectedCalls = [];
+        const collectedResults = [];
+        const stepUsages = [];
+        let finishPartUsage = null;
+
+        try {
+          for await (const part of streamRes.fullStream) {
+            if (part.type === "error") {
+              streamError = part.error || streamError;
+              break;
+            }
+            if (part.type === "text-delta") {
+              const chunk = part.text || part.textDelta || part.delta || "";
+              if (chunk.trim()) receivedText = true;
+              if (chunk) streamedAssistantText += chunk;
+            } else if (part.type === "tool-call") {
+              collectedCalls.push(part);
+            } else if (part.type === "tool-result") {
+              collectedResults.push(part);
+              const matchedCall = collectedCalls[collectedResults.length - 1];
+              const callArgs = part.args || part.input || matchedCall?.args || matchedCall?.input || {};
+              recordToolExecutionState(
+                effectiveSessionId,
+                part.toolName,
+                callArgs,
+                part.result ?? part.output
+              );
+            } else if (part.type === "finish-step" && part.usage) {
+              stepUsages.push(part.usage);
+            } else if (part.type === "finish") {
+              finishPartUsage = part.totalUsage || part.usage || null;
+            }
+            yield part;
+          }
+
+          let sdkTotalUsage = null;
+          try {
+            sdkTotalUsage =
+              (await streamRes.totalUsage) || (await streamRes.usage) || null;
+          } catch (_) {}
+          resolvedUsage = buildNormalizedUsage(
+            sdkTotalUsage || finishPartUsage,
+            stepUsages
+          );
+
+          if (streamError) {
+            throw streamError;
+          }
+
+          // If 1-step DIRECT_ACTION_TOOLS stopped early with no text, emit random Egyptian reply
+          if (!receivedText && collectedCalls.length > 0) {
+            const allDirectSucceeded = collectedCalls.every((tc, idx) => {
+              if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
+              const out = collectedResults[idx]?.result ?? collectedResults[idx]?.output;
+              return out && out.success !== false && !out.error;
             });
+            if (allDirectSucceeded) {
+              const directReply = formatDirectActionReply(collectedCalls, collectedResults);
+              streamedAssistantText = directReply;
+              yield {
+                type: "text-delta",
+                text: directReply,
+              };
+            }
+          }
 
-            let receivedText = false;
-            const collectedCalls = [];
-            const collectedResults = [];
+          if (persistMessages && streamedAssistantText.trim()) {
+            addMessage(effectiveSessionId, "assistant", streamedAssistantText.trim());
+          }
+          return;
+        } catch (err) {
+          if (resolvedUsage.totalTokens === 0) {
+            resolvedUsage = buildNormalizedUsage(finishPartUsage, stepUsages);
+          }
 
-            try {
-              for await (const part of streamRes.fullStream) {
-                if (part.type === "error") {
-                  streamError = part.error || streamError;
-                  break;
-                }
-                if (part.type === "text-delta") {
-                  const chunk = part.text || part.textDelta || part.delta || "";
-                  if (chunk) receivedText = true;
-                } else if (part.type === "tool-call") {
-                  collectedCalls.push(part);
-                } else if (part.type === "tool-result") {
-                  collectedResults.push(part);
-                }
-                yield part;
+          if (
+            collectedCalls.length > 0 &&
+            collectedResults.length === collectedCalls.length
+          ) {
+            const allDirectSucceeded = collectedCalls.every((tc, idx) => {
+              if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
+              const out = collectedResults[idx]?.result ?? collectedResults[idx]?.output;
+              return out && out.success !== false && !out.error;
+            });
+            if (allDirectSucceeded) {
+              if (!receivedText) {
+                const directReply = formatDirectActionReply(collectedCalls, collectedResults);
+                streamedAssistantText = directReply;
+                yield {
+                  type: "text-delta",
+                  text: directReply,
+                };
               }
-
-              if (streamError) {
-                throw streamError;
+              if (persistMessages && streamedAssistantText.trim()) {
+                addMessage(effectiveSessionId, "assistant", streamedAssistantText.trim());
               }
-
-              // If 1-step DIRECT_ACTION_TOOLS stopped early with no text, emit random Egyptian reply
-              if (!receivedText && collectedCalls.length > 0) {
-                const allDirectSucceeded = collectedCalls.every((tc, idx) => {
-                  if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
-                  const out = collectedResults[idx]?.result ?? collectedResults[idx]?.output;
-                  return out && out.success !== false && !out.error;
-                });
-                if (allDirectSucceeded) {
-            yield {
-                    type: "text-delta",
-                      text: formatDirectActionReply(collectedCalls, collectedResults),
-            };
-                }
-              }
-              return;
-            } catch (err) {
-              if (isBadRequestError(err)) {
-                console.error(`[AI 400 Bad Request on ${targetModel}]:`, err.message || err);
-                if (onError) onError(err);
-                return;
-              }
-              if (isDemandOrQuotaError(err)) {
-                if (targetModel === PRIMARY_TOOL_MODEL) {
-                  tripPrimaryCircuit(err.message || err.name);
-                }
-                if (i < candidateModels.length - 1 && collectedCalls.length === 0) {
-                  console.warn(`[AI Stream] Model ${targetModel} failed (${err.message || err.name}). Falling back to ${candidateModels[i + 1]}...`);
-                  continue;
-                }
-              }
-              console.error(`[AI onError] (model: ${targetModel}):`, err);
-              if (onError) onError(err);
               return;
             }
-  }
-  }) ();
+          }
 
-return { fullStream };
+          if (isBadRequestError(err)) {
+            console.error(`[AI 400 Bad Request on ${targetModel}]:`, err.message || err);
+            if (onError) onError(err);
+            return;
+          }
+          if (isDemandOrQuotaError(err)) {
+            if (targetModel === PRIMARY_TOOL_MODEL) {
+              tripPrimaryCircuit(err.message || err.name);
+            }
+            if (i < candidateModels.length - 1 && collectedCalls.length === 0) {
+              console.warn(`[AI Stream] Model ${targetModel} failed (${err.message || err.name}). Falling back to ${candidateModels[i + 1]}...`);
+              continue;
+            }
+          }
+          console.error(`[AI onError] (model: ${targetModel}):`, err);
+          if (onError) onError(err);
+          return;
+        }
+      }
+    } finally {
+      resolveUsagePromise(resolvedUsage);
+    }
+  })();
+
+  return {
+    fullStream,
+    usage: usagePromise,
+    get tokens() {
+      return resolvedUsage.totalTokens;
+    },
+  };
 }
 
 /**
@@ -772,6 +1051,17 @@ export function buildDryRunTools(tools) {
             app: args?.app,
             path: args?.path || null,
             message: `[محاكاة آمنة dryRun]: تم التحقق واستخراج التطبيق ${args?.app} بنجاح`,
+          };
+        }
+        if (toolName === "closeTarget") {
+          return {
+            success: true,
+            verified: true,
+            state: "closed",
+            dryRun: true,
+            targetName: args?.targetName,
+            targetType: args?.targetType,
+            message: `[محاكاة آمنة dryRun]: تم إغلاق ${args?.targetType === "file" ? "الملف" : "التطبيق"} "${args?.targetName}" بنجاح`,
           };
         }
         if (toolName === "playYoutubeVideo") {
@@ -846,6 +1136,7 @@ export function buildDryRunTools(tools) {
             };
           }
           if (!args?.confirmed) {
+            const actionId = `dryrun_power_${Date.now()}`;
             return {
               success: false,
               verified: false,
@@ -853,6 +1144,18 @@ export function buildDryRunTools(tools) {
               status: "awaiting_confirmation",
               requiresConfirmation: true,
               action: args?.action,
+              pendingAction: {
+                id: actionId,
+                toolName: "controlPower",
+                realAction: args?.action,
+                action: args?.action,
+                args: { action: args?.action, reason: args?.reason },
+                title:
+                  args?.action === "restart"
+                    ? "إعادة تشغيل الكمبيوتر (Restart)"
+                    : "إيقاف تشغيل الكمبيوتر بالكامل (Shutdown)",
+                reason: args?.reason || "طلب أمر طاقة من المساعد الذكي",
+              },
               dryRun: true,
               message: `[محاكاة آمنة dryRun]: تم حجب أمر ${args?.action} بنجاح لحين التأكيد.`,
             };
@@ -866,6 +1169,43 @@ export function buildDryRunTools(tools) {
             message: `[محاكاة آمنة dryRun]: أمر ${args?.action} مؤكد.`,
           };
         }
+        if (toolName === "fileOperation") {
+          if (args?.action === "delete" && !args?.confirmed) {
+            return {
+              success: false,
+              verified: false,
+              state: "awaiting_confirmation",
+              status: "awaiting_confirmation",
+              requiresConfirmation: true,
+              action: "delete",
+              path: args?.target || null,
+              dryRun: true,
+              message: `[محاكاة آمنة dryRun]: تم حجب حذف الملف ${args?.target || ""} لحين التأكيد.`,
+            };
+          }
+          return {
+            success: true,
+            verified: true,
+            state: "completed",
+            dryRun: true,
+            action: args?.action,
+            path: args?.target || null,
+            files: args?.action === "list_desktop" ? [] : undefined,
+            message: `[محاكاة آمنة dryRun]: تم تنفيذ ${args?.action} على ${args?.target || "Desktop"} بنجاح`,
+          };
+        }
+        if (toolName === "updateExcelCell") {
+          return {
+            success: true,
+            verified: true,
+            state: "completed",
+            dryRun: true,
+            filePath: args?.fileName,
+            cell: args?.cell,
+            value: args?.value,
+            message: `[محاكاة آمنة dryRun]: تم تحديث الخلية ${args?.cell} بقيمة ${args?.value} في ${args?.fileName}`,
+          };
+        }
         return await toolObj.execute(args);
       },
     };
@@ -873,7 +1213,22 @@ export function buildDryRunTools(tools) {
   return effectiveTools;
 }
 
-async function executeFastPathMatch(fastPathMatch, effectiveTools, dryRun = false) {
+const CLOSE_APP_PROCESS_NAMES = {
+  "vs code": ["Code"],
+  antigravity: ["Antigravity"],
+  chrome: ["chrome"],
+  terminal: ["WindowsTerminal", "cmd"],
+  calculator: ["CalculatorApp", "calc"],
+  "task manager": ["Taskmgr"],
+  notepad: ["notepad"],
+};
+
+export async function executeFastPathMatch(
+  fastPathMatch,
+  effectiveTools,
+  dryRun = false,
+  sessionId = "default"
+) {
   let execResult;
   let toolNameUsed;
   let toolArgsUsed;
@@ -886,7 +1241,14 @@ async function executeFastPathMatch(fastPathMatch, effectiveTools, dryRun = fals
     return null;
   };
 
-  if (fastPathMatch.type === "scroll") {
+  if (fastPathMatch.type === "close_active") {
+    toolNameUsed = "closeTarget";
+    toolArgsUsed = {
+      targetName: fastPathMatch.targetValue,
+      targetType: fastPathMatch.targetKind === "app" ? "app" : "file",
+    };
+    execResult = await getTool("closeTarget").execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "scroll") {
     if (!dryRun) {
       await nutService.scroll(fastPathMatch.direction, fastPathMatch.amount || 5);
     }
@@ -1045,6 +1407,8 @@ async function executeFastPathMatch(fastPathMatch, effectiveTools, dryRun = fals
     ? fastPathMatch.reply
     : execResult?.message || `تعذر تنفيذ الأمر: ${execResult?.error?.reason || "خطأ غير معروف"}`;
 
+  recordToolExecutionState(sessionId, toolNameUsed, toolArgsUsed, execResult);
+
   return {
     text: replyText,
     steps: [],
@@ -1068,7 +1432,8 @@ async function executeFastPathMatch(fastPathMatch, effectiveTools, dryRun = fals
         output: execResult,
       },
     ],
-    usage: { totalTokens: 0 },
+    tokens: 0,
+    usage: { ...ZERO_USAGE },
     meta: {
       model: "local-fast-path",
       attempts: 0,
@@ -1093,12 +1458,34 @@ export async function runAgent({
   maxSteps = 5,
   dryRun = false,
   system = SYSTEM_PROMPT,
+  sessionId = undefined,
+  persistMessages = undefined,
 }) {
-  // 1. Check 0-token Fast Path first
-  const fastPathMatch = matchZeroTokenFastPath(prompt);
+  const effectiveSessionId = String(sessionId || "default").trim() || "default";
+  const shouldPersistMessages =
+    persistMessages !== undefined
+      ? Boolean(persistMessages)
+      : Boolean(sessionId) || !dryRun;
+
+  // 1. Check 0-token Fast Path first (User Aliases + Active State + Static Commands)
+  const fastPathMatch = matchZeroTokenFastPath(prompt, {
+    sessionId: effectiveSessionId,
+  });
   if (fastPathMatch) {
+    if (shouldPersistMessages) {
+      addMessage(effectiveSessionId, "user", prompt);
+    }
     const fastTools = dryRun ? buildDryRunTools(tools || aiTools) : (tools || aiTools);
-    return executeFastPathMatch(fastPathMatch, fastTools, dryRun);
+    const fastRes = await executeFastPathMatch(
+      fastPathMatch,
+      fastTools,
+      dryRun,
+      effectiveSessionId
+    );
+    if (shouldPersistMessages && fastRes.text) {
+      addMessage(effectiveSessionId, "assistant", fastRes.text);
+    }
+    return fastRes;
   }
 
   if (!isAiConfigured()) {
@@ -1107,18 +1494,36 @@ export async function runAgent({
 
   // 2. Semantic Router: pass ONLY the Top-3 closest tools + reportUnsupportedTask
   let routedTools = tools || aiTools;
-  let routingMeta = { method: "pre-filtered", topToolNames: Object.keys(routedTools) };
+  let routingMeta = {
+    method: "pre-filtered",
+    primaryBox: domain,
+    topToolNames: Object.keys(routedTools),
+  };
   if (Object.keys(routedTools).length > 3) {
     const routed = await routeSemantic(prompt, routedTools, 3);
     if (routed && routed.topToolNames.length > 0) {
       routedTools = routed.tools;
       routingMeta = {
         method: routed.method,
+        primaryBox: routed.primaryDomain || routed.topBoxes?.[0]?.box || domain,
         topToolNames: routed.topToolNames,
         routingLatencyMs: routed.latencyMs,
       };
     }
   }
+
+  const isFileOfficeBox =
+    routingMeta.primaryBox === "file_office" ||
+    (routingMeta.method === "pre-filtered" && domain === "file_office");
+
+  const contextInfo = buildAgentContext({
+    sessionId: effectiveSessionId,
+    prompt,
+    history,
+    baseSystem: system,
+    isFileOfficeBox,
+    persistUserMessage: shouldPersistMessages,
+  });
 
   const mandatoryTools = withMandatoryTools(routedTools, domain);
   const effectiveTools = dryRun ? buildDryRunTools(mandatoryTools) : mandatoryTools;
@@ -1137,7 +1542,7 @@ export async function runAgent({
         ? [...FALLBACK_MODELS]
         : [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
 
-  const messages = formatMessages(history, prompt);
+  const messages = contextInfo.messages;
   const effectiveMaxSteps = domain === "vision" ? 2 : Math.max(2, maxSteps);
   const prepareStep = buildPrepareStep(domain, effectiveTools);
 
@@ -1157,7 +1562,7 @@ export async function runAgent({
     try {
       result = await generateText({
         model: resolveProviderModel(targetModel),
-        system,
+        system: contextInfo.system,
         messages,
         tools: effectiveTools,
         maxSteps: effectiveMaxSteps,
@@ -1220,7 +1625,8 @@ export async function runAgent({
             enforcedByGuard: true,
           },
         ],
-        usage: null,
+        tokens: 0,
+        usage: { ...ZERO_USAGE },
         meta: {
           model: execOut?.model || primaryModel,
           attempts,
@@ -1287,7 +1693,10 @@ export async function runAgent({
       output: execOut,
       enforcedByGuard: true,
     });
-    finalText = execOut?.message || finalText || "تم فتح يوتيوب في المقدمة يا باشا.";
+    finalText =
+      execOut && execOut.success !== false && !execOut.error
+        ? formatDirectActionReply(toolCalls, toolResults)
+        : execOut?.message || finalText || "تم فتح يوتيوب في المقدمة يا باشا.";
   }
 
   if (domain === "vision" && toolCalls.length === 0 && effectiveTools?.captureAndAnalyzeScreen?.execute) {
@@ -1339,34 +1748,49 @@ export async function runAgent({
     }
   }
 
-  const rawUsage = result.usage || null;
+  // Persist active_state for every executed tool call & store assistant reply in SQLite
+  for (let idx = 0; idx < toolCalls.length; idx++) {
+    const tc = toolCalls[idx];
+    const tr = toolResults[idx];
+    const out = tr?.result ?? tr?.output;
+    recordToolExecutionState(effectiveSessionId, tc.toolName, tc.args || tc.input || {}, out);
+  }
+
+  if (shouldPersistMessages && finalText) {
+    addMessage(effectiveSessionId, "assistant", finalText);
+  }
+
+  const rawUsage = result.totalUsage || result.usage || null;
+  const baseUsage = buildNormalizedUsage(rawUsage, result.steps);
   const step0PromptTokens =
     result.steps?.[0]?.usage?.inputTokens ??
     result.steps?.[0]?.usage?.promptTokens ??
-    rawUsage?.promptTokens ??
-    rawUsage?.inputTokens ??
+    baseUsage.inputTokens ??
     0;
-  const normalizedUsage = rawUsage
-    ? {
-      ...rawUsage,
-      step0PromptTokens,
-      promptTokens: rawUsage.promptTokens ?? rawUsage.inputTokens ?? 0,
-      completionTokens: rawUsage.completionTokens ?? rawUsage.outputTokens ?? 0,
-    }
-    : null;
+  const normalizedUsage = {
+    ...baseUsage,
+    step0PromptTokens,
+  };
 
   return {
     text: finalText,
     steps: result.steps || [],
     toolCalls,
     toolResults,
+    tokens: normalizedUsage.totalTokens,
     usage: normalizedUsage,
     meta: {
       model: usedModel,
       attempts,
       fastPath: false,
       routingMethod: routingMeta.method,
+      primaryBox: routingMeta.primaryBox,
       topToolNames: routingMeta.topToolNames,
+      sessionId: effectiveSessionId,
+      messagesSentCount: messages.length,
+      summaryInjected: Boolean(contextInfo.summary),
+      activeContextInjected: contextInfo.activeLine || null,
+      jitFilesInjected: contextInfo.jitFiles.map((f) => f.name),
     },
   };
 }

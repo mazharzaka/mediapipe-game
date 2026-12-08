@@ -308,13 +308,29 @@ export default function AiAgentTab() {
       const finalTools = data?.executedTools || currentTools;
 
       if (finalText || finalTools.length > 0) {
-        const trace = data?.debugTrace || {
-          heardText: currentRouteInfo?.rawText || "",
-          cleanText: currentRouteInfo?.cleanText || "",
-          domain: currentRouteInfo?.domain || "chat",
-          model: data?.model || currentRouteInfo?.targetModel || "gemini-3.1-flash-lite",
-          tokens: currentRouteInfo?.targetModel === "local-fast-path" ? 0 : "auto",
-        };
+        const resolvedTokens =
+          typeof data?.debugTrace?.tokens === "number"
+            ? data.debugTrace.tokens
+            : typeof data?.tokens === "number"
+              ? data.tokens
+              : typeof data?.usage?.totalTokens === "number"
+                ? data.usage.totalTokens
+                : typeof data?.usage?.total_tokens === "number"
+                  ? data.usage.total_tokens
+                  : 0;
+
+        const trace = data?.debugTrace
+          ? {
+              ...data.debugTrace,
+              tokens: resolvedTokens,
+            }
+          : {
+              heardText: currentRouteInfo?.rawText || "",
+              cleanText: currentRouteInfo?.cleanText || "",
+              domain: currentRouteInfo?.domain || "chat",
+              model: data?.model || currentRouteInfo?.targetModel || "gemini-3.1-flash-lite",
+              tokens: resolvedTokens,
+            };
         setMessages((prev) => [
           ...prev,
           {

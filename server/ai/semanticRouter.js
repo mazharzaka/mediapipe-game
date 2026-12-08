@@ -54,31 +54,32 @@ export const TOOL_BOXES = {
   },
   system_cli: {
     description:
-      "Windows OS applications launcher, system health metrics (RAM, CPU, uptime), listing or killing running processes, checking network ports, and terminal commands.",
-    tools: ["openApplication", "getSystemStatus", "listOrKillProcess", "runTerminalCommand"],
+      "Windows OS applications launcher and closer, system health metrics (RAM, CPU, uptime), listing or killing running processes, checking network ports, and terminal commands.",
+    tools: ["openApplication", "closeTarget", "getSystemStatus", "listOrKillProcess", "runTerminalCommand"],
     keywords: [
       "جهاز", "مهنج", "بطيء", "رامات", "رام", "معالج", "بروسيسور", "حاله",
       "برنامج", "تطبيق", "تيرمنال", "بورت", "port", "عمليه", "بروسيس", "اقفل برنامج",
-      "tasklist", "cpu", "ram", "في اس كود", "cmd", "امر",
+      "tasklist", "cpu", "ram", "في اس كود", "cmd", "امر", "حاسبه", "نوتباد",
     ],
     examples: [
       { text: "الجهاز مهنج شوفلي الرامات", tool: "getSystemStatus" },
       { text: "حالة الجهاز والرامات والمعالج ايه دلوقتي", tool: "getSystemStatus" },
       { text: "افتح برنامج في اس كود على المشروع", tool: "openApplication" },
+      { text: "اقفل الآلة الحاسبة", tool: "closeTarget" },
+      { text: "اقفل برنامج النوتباد المفتوح", tool: "closeTarget" },
       { text: "ايه البرامج اللي شغالة وواكلة الرامات", tool: "listOrKillProcess" },
-      { text: "اقفل برنامج كروم من العمليات", tool: "listOrKillProcess" },
       { text: "شوف بورت 3000 شغال عليه ايه", tool: "listOrKillProcess" },
       { text: "نفذ أمر node -v في التيرمنال", tool: "runTerminalCommand" },
     ],
   },
   file_office: {
     description:
-      "File system operations on Desktop/Documents (list, create folder, open file/folder, delete file with confirmation) and Excel spreadsheet editing.",
-    tools: ["fileOperation", "updateExcelCell"],
+      "File system operations on Desktop/Documents (list, create folder, open file/folder, close active open file window when finished, delete file with confirmation) and Excel spreadsheet editing.",
+    tools: ["fileOperation", "updateExcelCell", "closeTarget"],
     keywords: [
       "ملف", "ملفات", "فولدر", "مجلد", "امسح", "احذف", "حذف", "انشئ", "اعمل",
       "ديسكتوب", "سطح المكتب", "مستندات", "documents", "اكسيل", "إكسيل", "شيت",
-      "خليه", "excel", "xlsx", "csv", "txt", "pdf", "تيست",
+      "خليه", "excel", "xlsx", "csv", "txt", "pdf", "تيست", "خلصت", "خلاص", "اقفله", "اقفلها", "اقفل",
     ],
     examples: [
       { text: "امسح ملف تيست", tool: "fileOperation" },
@@ -86,23 +87,28 @@ export const TOOL_BOXES = {
       { text: "اعرضلي الملفات الموجودة على سطح المكتب", tool: "fileOperation" },
       { text: "اعمل فولدر جديد اسمه شغل على الديسكتوب", tool: "fileOperation" },
       { text: "افتح ملف الفواتير اللي على الديسكتوب", tool: "fileOperation" },
+      { text: "خلاص انا خلصت", tool: "closeTarget" },
+      { text: "يلا يا ريس اقفل", tool: "closeTarget" },
+      { text: "اقفله دلوقتي", tool: "closeTarget" },
+      { text: "اقفل الملف المفتوح قدامي", tool: "closeTarget" },
       { text: "عدل الخلية B2 في شيت الإكسيل وخليها 500", tool: "updateExcelCell" },
       { text: "اعمل ملف إكسيل جديد للمصروفات", tool: "updateExcelCell" },
     ],
   },
   power: {
     description:
-      "Computer power management: lock screen, sleep mode, restart, shutdown, and cancel scheduled shutdown.",
+      "Computer power management ONLY when the computer/device or screen is explicitly specified: lock screen, sleep mode, restart computer, shutdown computer, and cancel scheduled shutdown.",
     tools: ["controlPower"],
     keywords: [
-      "اقفل الجهاز", "اطفي", "طفي", "ريستارت", "اعاده تشغيل", "سكون", "سليب",
-      "sleep", "shutdown", "restart", "لوك", "قفل الشاشه", "الغي القفل", "طاقه",
+      "اقفل الجهاز", "اقفل الكمبيوتر", "اطفي الجهاز", "اطفي الكمبيوتر", "طفي الجهاز", "طفي الكمبيوتر",
+      "ريستارت", "اعاده تشغيل", "سكون", "سليب", "sleep", "shutdown", "restart", "لوك", "قفل الشاشه", "الغي القفل", "طاقه",
     ],
     examples: [
       { text: "اقفل الجهاز خالص دلوقتي", tool: "controlPower" },
+      { text: "اقفل الكمبيوتر واطفيه", tool: "controlPower" },
       { text: "اعمل ريستارت للكمبيوتر", tool: "controlPower" },
       { text: "دخل الجهاز في وضع السكون سليب", tool: "controlPower" },
-      { text: "اقفل الشاشة لوك عشان قايم", tool: "controlPower" },
+      { text: "اقفل الشاشة لوك", tool: "controlPower" },
       { text: "الغي إيقاف التشغيل المجدول", tool: "controlPower" },
       { text: "اطفي الكمبيوتر بعد 5 دقايق", tool: "controlPower" },
     ],
@@ -150,6 +156,18 @@ function normalizeArabicText(text) {
     .replace(/[ى]/g, "ي")
     .toLowerCase()
     .trim();
+}
+
+/**
+ * Checks whether the query contains an explicit OS/device/power/screen target
+ * required before exposing computer power controls (controlPower).
+ */
+export function hasExplicitPowerTarget(query) {
+  const norm = normalizeArabicText(query);
+  if (!norm) return false;
+  return /(?:جهاز|كمبيوتر|حاسوب|لابتوب|لاب\s*توب|ويندوز|سيستم|نظام|شاشه|لوك|سكون|سليب|ريستارت|رستر|اعاده\s+تشغيل|ايقاف\s+تشغيل|الغي\s+(?:القفل|ايقاف|الاغلاق)|طاقه|\b(?:shutdown|restart|reboot|sleep|hibernate|lock|pc|computer|laptop|windows)\b)/i.test(
+    norm
+  );
 }
 
 /**
@@ -229,9 +247,12 @@ export async function ensureToolVectors() {
 export function keywordFallbackRoute(query, availableTools = null, topK = 3) {
   const start = performance.now();
   const normQuery = normalizeArabicText(query);
+  const allowPowerBox = hasExplicitPowerTarget(query);
   const queryTokens = new Set(normQuery.split(/\s+/).filter((t) => t.length >= 2));
 
-  const boxScores = Object.entries(TOOL_BOXES).map(([boxId, box]) => {
+  const boxScores = Object.entries(TOOL_BOXES)
+    .filter(([boxId]) => boxId !== "power" || allowPowerBox)
+    .map(([boxId, box]) => {
     let score = 0;
     for (const kw of box.keywords) {
       const normKw = normalizeArabicText(kw);
@@ -360,7 +381,9 @@ export async function routeSemantic(query, availableTools = null, topK = 3) {
       }
     }
 
+    const allowPowerBox = hasExplicitPowerTarget(cleanQuery);
     const rankedBoxes = Object.entries(TOOL_BOXES)
+      .filter(([boxId]) => boxId !== "power" || allowPowerBox)
       .map(([boxId, box]) => {
         const sortedTools = [...box.tools].sort(
           (a, b) => (toolBestScore[b] || 0) - (toolBestScore[a] || 0)
