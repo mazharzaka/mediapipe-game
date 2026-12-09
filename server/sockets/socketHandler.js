@@ -301,15 +301,17 @@ export function setupSocketHandler(io) {
         );
 
         const fastDomain =
-          fastPathMatch.type === "power"
-            ? "power"
-            : fastPathMatch.type === "scroll" || fastPathMatch.type === "url" || fastPathMatch.type === "tab"
-              ? "browser"
-              : fastPathMatch.type === "folder" || fastPathMatch.targetKind === "file"
-                ? "file_office"
-                : fastPathMatch.type === "app" || fastPathMatch.type === "executable" || fastPathMatch.type === "close_active"
-                  ? "system_cli"
-                  : "youtube";
+          fastPathMatch.type === "greeting" || fastPathMatch.type === "unclear_speech"
+            ? "chat"
+            : fastPathMatch.type === "power"
+              ? "power"
+              : fastPathMatch.type === "scroll" || fastPathMatch.type === "url" || fastPathMatch.type === "tab"
+                ? "browser"
+                : fastPathMatch.type === "folder" || fastPathMatch.targetKind === "file"
+                  ? "file_office"
+                  : fastPathMatch.type === "app" || fastPathMatch.type === "executable" || fastPathMatch.type === "close_active"
+                    ? "system_cli"
+                    : "youtube";
 
         socket.emit("ai_route_info", {
           rawText: prompt,
@@ -353,11 +355,13 @@ export function setupSocketHandler(io) {
         const tr = fastRes.toolResults?.[0];
         const execResult = tr?.result ?? tr?.output ?? { success: true };
 
-        const executedToolEntry = {
-          name: tc?.toolName || "fastPathTool",
-          args: tc?.args || {},
-          result: execResult,
-        };
+        const executedToolEntry = tc
+          ? {
+            name: tc.toolName,
+            args: tc.args || {},
+            result: execResult,
+          }
+          : null;
 
         const replyText = fastRes.text || fastPathMatch.reply;
         addMessage(socket.id, "assistant", replyText);
@@ -390,14 +394,14 @@ export function setupSocketHandler(io) {
         socket.emit("ai_stream_chunk", {
           chunk: replyText,
           fullText: replyText,
-          toolCompleted: executedToolEntry,
+          ...(executedToolEntry ? { toolCompleted: executedToolEntry } : {}),
           ...(fastPendingAction ? { pendingAction: fastPendingAction } : {}),
         });
 
         socket.emit("ai_stream_done", {
           text: replyText,
           model: "local-fast-path",
-          executedTools: [executedToolEntry],
+          executedTools: executedToolEntry ? [executedToolEntry] : [],
           ...(fastPendingAction ? { requiresConfirmation: true, pendingAction: fastPendingAction } : {}),
           ...makeZeroUsagePayload(),
           debugTrace: {
@@ -711,7 +715,7 @@ export function setupSocketHandler(io) {
             let usagePayload = makeZeroUsagePayload();
             try {
               usagePayload = buildUsagePayload(await result.usage);
-            } catch (_) {}
+            } catch (_) { }
             console.warn(`[AI Stream] Error after executing ${executedTools.length} tool(s). Returning executed tool result without fallback re-execution.`);
             socket.emit("ai_stream_done", {
               text: fullText || directReply || lastToolMsg || "تم تنفيذ الأداة بنجاح.",
@@ -788,9 +792,9 @@ export function setupSocketHandler(io) {
               fullText =
                 ytOut && ytOut.success !== false && !ytOut.error
                   ? formatDirectActionReply(
-                      [{ toolName: "playYoutubeVideo", args: ytArgs }],
-                      [{ result: ytOut }]
-                    )
+                    [{ toolName: "playYoutubeVideo", args: ytArgs }],
+                    [{ result: ytOut }]
+                  )
                   : ytOut?.message || fullText || "✓ تم فتح يوتيوب في المقدمة يا باشا!";
               socket.emit("ai_stream_chunk", {
                 chunk: "",
@@ -834,7 +838,7 @@ export function setupSocketHandler(io) {
             try {
               const usage = await result.usage;
               usagePayload = buildUsagePayload(usage);
-            } catch (_) {}
+            } catch (_) { }
 
             streamSucceeded = true;
             socket.emit("ai_stream_done", {
@@ -1024,7 +1028,7 @@ export function setupSocketHandler(io) {
           let hitlUsagePayload = makeZeroUsagePayload();
           try {
             hitlUsagePayload = buildUsagePayload(await result.usage);
-          } catch (_) {}
+          } catch (_) { }
 
           socket.emit("ai_stream_done", {
             text: fullText || lastToolResult?.message || "تمت معالجة الطلب.",

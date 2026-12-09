@@ -272,17 +272,130 @@ function matchUserAliasCommand(lower) {
   return null;
 }
 
+export const GREETING_FAST_REPLIES = [
+  "أهلاً بيك يا ريس، أؤمرني!",
+  "إزيك يا هندسة، تحت أمرك!",
+  "أهلاً يا باشا، معاك ظاظا، عايزني أعمل إيه؟",
+  "ألو يا كبير، سامعك كويس، قولّي طلبك.",
+  "وعليكم السلام يا باشا، إزاي أقدر أساعدك؟",
+];
+
+export const UNCLEAR_SPEECH_REPLIES = [
+  "الصوت مكنش واضح أوي يا ريس، ممكن تقول تاني؟",
+  "مسمعتكش كويس يا هندسة، تقصد إيه؟",
+  "معلش الصوت مكنش واضح، ممكن تعيد طلبك تاني؟",
+];
+
+const ARABIC_SPOKEN_LETTER_NAMES = new Set([
+  "الف", "همزه", "باء", "به", "تاء", "ته", "ثاء", "ثه",
+  "جيم", "حاء", "خاء", "دال", "ذال", "راء", "ره", "زاي", "زين",
+  "سين", "شين", "صاد", "ضاد", "طاء", "طه", "ظاء", "عين", "غين",
+  "فاء", "فه", "قاف", "كاف", "لام", "ميم", "نون", "هاء", "هه",
+  "واو", "ياء", "يه",
+]);
+
+const NOISE_STOP_PARTICLES = new Set([
+  "في", "من", "علي", "على", "عن", "الي", "الى", "مع", "ده", "دي",
+  "دول", "اللي", "ان", "ما", "لا", "بس", "كل", "اي", "ال", "و", "ف", "ب", "او",
+]);
+
+const VALID_COMMAND_VERB_REGEX =
+  /(?:^|\s)[وفب]?(?:افتح|شغل|ابدا|خش|ادخل|روح|وديني|هات|جيب|حمل|نزل|سطب|اقفل|قفل|اغلق|اطفي|طفي|وقف|ستوب|بوز|كمل|اقتل|انهي|موت|الغي|امسح|احذف|حذف|شيل|فرغ|خلصت|خلصنا|خلاص|كفايه|علي|زود|ارفع|وطي|قلل|اكتم|ميوت|فك|التالي|السابق|قدم|رجع|انزل|اطلع|طلع|سكرول|كبر|صغر|زوم|اظهر|اخفي|اعمل|انشئ|كريت|عدل|غير|حدث|خلي|حط|اكتب|سجل|ضف|ضيف|احفظ|سيب|اقرا|بص|شوف|افحص|راجع|دور|ابحث|بحث|سرش|لخص|ترجم|اشرح|احسب|وريني|اعرض|فرجني|قول|كلم|ساعد|نفذ|جرب|رتب|نظم|انسخ|الصق|ارسل|ابعت|رستر|لوك|سليب)(?:ه|ها|هم|لي|لنا|ني|ك)?(?=\s|$)|(?:^|\s)(?:open|run|launch|start|play|pause|resume|stop|close|quit|exit|kill|delete|remove|cancel|mute|unmute|next|prev|previous|scroll|zoom|minimize|maximize|create|make|edit|update|write|read|summarize|search|find|check|show|list|tell|execute|lock|sleep|restart|shutdown|click)(?=\s|$)/i;
+
+const VALID_INTERROGATIVE_REGEX =
+  /(?:^|\s)(?:ايه|كام|كم|فين|امتي|امتا|ازاي|ليه|مين|هل|ماذا|متي|اين|كيف|بكام|سعر|نتيجه|اخبار|طقس|حاله|شايف|شغال|موجود|ولا\s+لا|what|how|where|when|who|why|which)(?=\s|$)/i;
+
+const VALID_SYSTEM_TARGET_REGEX =
+  /(?:^|\s)(?:ال)?(?:صوت|فيديو|يوتيوب|جوجل|فيسبوك|فيس|واتساب|واتس|تيليجرام|تلجرام|لينكد|انستجرام|تويتر|جيت\s*هاب|نتفليكس|شات\s*جي\s*بي\s*تي|متصفح|كروم|ايدج|فايرفوكس|تاب|تبويب|صفحه|موقع|لينك|رابط|شاشه|جهاز|كمبيوتر|حاسوب|لابتوب|ويندوز|سيستم|نظام|رام|رامات|معالج|بروسيسور|بروسيس|عمليه|تيرمنال|تيرمينال|ترمنال|بورت|كود|فيجوال|انتيجرافيتي|انتي\s*جرافيتي|انتي\s*جرافتي|حاسبه|نوتباد|نوت\s*باد|تاسك|مانجر|اعدادات|ملف|ملفات|فولدر|مجلد|شيت|اكسيل|خليه|ديسكتوب|مكتب|مستندات|دوكيومنتس|تنزيلات|داونلودز|صور|مكبر|عدسه|يمين|شمال|يسار|فوق|تحت|قدامك|قدامي|اول|تاني|ثاني|تالت|ثالث|بعده|قبله|ساعه|وقت|نوافذ|ماتش|ملخص|اغنيه|موسيقي|قران|سوره|فيلم|مسلسل|حلقه|حلقات|كورس|لعبه|توكنز|توكن|تقرير|تقارير|فاتوره|فواتير|ميزانيه|مرتبات|مصروفات|كرفان|بوك|تيست|ريستارت)(?=\s|$)|(?:\.(?:xlsx|xls|csv|pdf|txt|docx|doc|pptx|json|exe|md)\b)|(?:^|\s)(?:youtube|google|facebook|whatsapp|telegram|linkedin|github|chatgpt|chrome|browser|tab|screen|window|desktop|documents|downloads|pictures|settings|excel|vscode|antigravity|terminal|cmd|powershell|calculator|calc|notepad|taskmgr|port|cpu|ram|erp)(?=\s|$)/i;
+
+/**
+ * Detects garbled, truncated, or meaningless microphone noise transcripts
+ * (e.g. "صدام", "الف لام ميم ط", "خادم المط", disconnected letters, vocal fillers)
+ * while preserving contextual commands ("خلاص اقفله", "اقفلها"), questions ("الساعة كام"),
+ * and system/app/file directives.
+ */
+export function isUnclearOrNoisySpeech(normalizedLower) {
+  if (!normalizedLower || typeof normalizedLower !== "string") return false;
+  const text = normalizedLower.replace(/[ى]/g, "ي").replace(/\s+/g, " ").trim();
+  if (!text) return false;
+
+  // 1. Pure vocal filler sounds or single isolated character ("ط", "ممم", "اااه", "همم")
+  if (
+    text.length <= 1 ||
+    /^(?:ا+|م+|ه+|و+|ي+|اه+|هم+|ام+|مم+|اا+|uh+|um+|hmm+)$/i.test(text)
+  ) {
+    return true;
+  }
+
+  const words = text.split(/\s+/).filter(Boolean);
+
+  // 2. Disconnected characters or spoken Arabic letter sequences (e.g. "الف لام ميم ط", "ب ت ث")
+  const letterTokens = words.filter(
+    (w) => w.length === 1 || ARABIC_SPOKEN_LETTER_NAMES.has(w)
+  );
+  if (
+    words.length >= 2 &&
+    letterTokens.length >= 2 &&
+    letterTokens.length / words.length >= 0.6
+  ) {
+    return true;
+  }
+
+  // 3. Check for any actionable command verb, interrogative/question word, or known OS/domain target
+  const hasCommandVerb = VALID_COMMAND_VERB_REGEX.test(text);
+  const hasInterrogative = VALID_INTERROGATIVE_REGEX.test(text);
+  const hasSystemTarget = VALID_SYSTEM_TARGET_REGEX.test(text);
+
+  if (hasCommandVerb || hasInterrogative || hasSystemTarget) {
+    return false;
+  }
+
+  // 4. Ambiguous single word or very short phrase (<= 3 words, or <= 2 content words) with zero intent signals
+  const contentWords = words.filter((w) => !NOISE_STOP_PARTICLES.has(w));
+  if (words.length <= 3 || contentWords.length <= 2) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Zero-Token Local Fast Path Matcher:
- * Matches literal user_aliases and deterministic single-intent literal media/OS commands ONLY
- * without consuming any Gemini or Groq API quota (< 10ms, 0 tokens).
+ * Matches greetings, user_aliases, unclear/noisy mic transcripts, and deterministic single-intent
+ * literal media/OS commands without consuming any Gemini or Groq API quota (< 10ms, 0 tokens).
  * Context-dependent or open colloquial phrases pass directly to the LLM with [Active Context].
  */
 export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
   if (!rawPrompt || typeof rawPrompt !== "string") return null;
+  const rawTrimmed = rawPrompt.trim();
+  if (!rawTrimmed) return null;
+
+  // 0a. Zero-Token Greeting & Wake-Word-Only Filter
+  const rawNorm = rawTrimmed
+    .replace(/[\u064B-\u065F\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/[ة]/g, "ه")
+    .replace(/[؟?!.,،؛:"'()\[\]{}]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+
+  if (
+    rawNorm &&
+    (/^(?:الو|ازيك(?:\s+عامل\s+ايه)?|عامل\s+ايه|اخبارك\s+ايه|سلام\s+عليكم|السلام\s+عليكم|صباح\s+(?:الخير|الفل)|مساء\s+(?:الخير|الفل)|يا\s*ظاظا|ظاظا|تست|test|hello|hi|hey)$/i.test(
+      rawNorm
+    ) ||
+      (hasWakeWord(rawTrimmed) && stripWakeWord(rawTrimmed) === ""))
+  ) {
+    return {
+      type: "greeting",
+      tokensUsed: 0,
+      reply: pickReply(GREETING_FAST_REPLIES),
+    };
+  }
 
   // Strip optional ZAZA wake word first before diacritic/alef normalization
-  let cleaned = stripWakeWord(rawPrompt)
+  let cleaned = stripWakeWord(rawTrimmed)
     .replace(/[\u064B-\u065F\u0640]/g, "")
     .replace(/[أإآ]/g, "ا")
     .replace(/[ة]/g, "ه")
@@ -294,7 +407,14 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
     .replace(/\s+/g, " ")
     .trim();
 
-  if (!cleaned) return null;
+  // If the transcript only contained truncated politeness words ("لو سمحت يا ريس...") with no command
+  if (!cleaned) {
+    return {
+      type: "unclear_speech",
+      tokensUsed: 0,
+      reply: pickReply(UNCLEAR_SPEECH_REPLIES),
+    };
+  }
 
   // Normalize extra "الـ" on known site names
   const siteAlMap = {
@@ -315,17 +435,30 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
     }
   }
 
-  // Do NOT hijack compound multi-step commands (e.g. "شغل ملخص ماتش وعلي الصوت")
-  if (/\s+و(?:شغل|افتح|اقفل|اعمل|جيب|هات|بص)\b/i.test(cleaned)) {
+  // Do NOT hijack compound/composite multi-step commands (e.g. "شغل ملخص ماتش وعلي الصوت", "افتح ... وبعدين ...")
+  if (
+    /(?:^|\s)(?:وبعدين|بعدين|ثم|وقولي|وقول\s+لي)(?:\s|$)|\s+و(?:شغل|افتح|اقفل|قفل|اعمل|انشئ|جيب|هات|بص|شوف|افحص|اقرا|لخص|عدل|حدث|اكتب|سجل|امسح|احذف|علي|وطي|اكتم)(?:ه|ها|هم|لي|لنا|ني)?(?:\s|$)/i.test(
+      cleaned
+    )
+  ) {
     return null;
   }
 
   const lower = cleaned.toLowerCase();
 
-  // 0. Check SQLite user_aliases first (0 tokens, literal saved aliases only)
+  // 0b. Check SQLite user_aliases first (0 tokens, literal saved aliases only)
   const aliasMatch = matchUserAliasCommand(lower);
   if (aliasMatch) {
     return aliasMatch;
+  }
+
+  // 0c. Noise / Unclear Speech Gate (0 tokens — blocks garbled mic inputs before Semantic Router)
+  if (isUnclearOrNoisySpeech(lower)) {
+    return {
+      type: "unclear_speech",
+      tokensUsed: 0,
+      reply: pickReply(UNCLEAR_SPEECH_REPLIES),
+    };
   }
 
   // 1. Volume Up
@@ -689,6 +822,19 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
         ]),
       };
     }
+  }
+
+  // Audit Report FastPath (0 tokens)
+  if (
+    /^(?:طلعلي |اعرضلي |هاتلي |افتحلي |عايز )?(?:تقرير الاداء|تقرير الأداء|تقرير التوكنز|تقرير المراقبه|تقرير المراقبة|audit report)$/i.test(
+      norm
+    )
+  ) {
+    return {
+      type: "audit_report",
+      tokensUsed: 0,
+      reply: "تم تجهيز تقرير الأداء والتوكنز لآخر 7 أيام وفتحتهولك في الإكسل.",
+    };
   }
 
   return null;

@@ -1,4 +1,6 @@
 import { spawn } from "child_process";
+import fs from "fs";
+import os from "os";
 import path from "path";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createGroq } from "@ai-sdk/groq";
@@ -9,7 +11,8 @@ import { aiTools } from "./tools.js";
 import { resolveSmartUrl, normalizeTabTargetTitle } from "./tools/browserTools.js";
 import { buildToolResult } from "./utils/windowsShell.js";
 import { matchZeroTokenFastPath, tryFastPath } from "./fastPath.js";
-import { routeSemantic } from "./semanticRouter.js";
+import { generateAuditExcelReport } from "./auditReport.js";
+import { routeSemantic, isCompositeCommand } from "./semanticRouter.js";
 import {
   addMessage,
   getSlidingWindowContext,
@@ -17,6 +20,7 @@ import {
   formatActiveStatePromptLine,
   searchFileIndex,
   SLIDING_WINDOW_LIMIT,
+  logRequestTelemetry,
 } from "./memoryStore.js";
 import * as nutService from "../services/nutService.js";
 
@@ -381,10 +385,131 @@ export function formatDirectActionReply(toolCalls = [], toolResults = []) {
   ]);
 }
 
-function buildSmartStopWhen(maxSteps) {
+/** Critical chain tools: a failure in any of them aborts the composite chain immediately (Fail-Fast). */
+export const FAIL_FAST_CRITICAL_TOOLS = new Set(["fileOperation", "updateExcelCell", "closeTarget"]);
+export const COMPOSITE_MAX_STEPS = 5;
+export const COMPOSITE_PRIMARY_TIMEOUT_MS = 12000;
+
+const COMPOSITE_SYSTEM_HINT =
+  "[أمر مركب]: نفّذ الخطوات بالترتيب، أداة واحدة في كل خطوة، واستخدم نتيجة الخطوة السابقة. لو أي خطوة فشلت وقّف فوراً واشرح السبب باختصار بالعامية المصرية.";
+
+function getToolOutput(r) {
+  return r?.output ?? r?.result;
+}
+
+export function isToolFailure(out) {
+  if (!out || typeof out !== "object") return false;
+  if (out.requiresConfirmation === true) return false;
+  return out.success === false || Boolean(out.error);
+}
+
+/**
+ * Returns the first failed critical tool (fileOperation / updateExcelCell / closeTarget) in a list of steps.
+ */
+export function findCriticalChainFailure(steps = []) {
+  for (const step of steps || []) {
+    const calls = step?.toolCalls || [];
+    const results = step?.toolResults || [];
+    for (let idx = 0; idx < results.length; idx++) {
+      const r = results[idx];
+      const toolName = r?.toolName || calls[idx]?.toolName;
+      if (!FAIL_FAST_CRITICAL_TOOLS.has(toolName)) continue;
+      const out = getToolOutput(r);
+      if (isToolFailure(out)) {
+        return { toolName, output: out };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds a short Egyptian Arabic explanation (0 extra tokens) for a Fail-Fast composite abort.
+ */
+export function formatFailFastReply(failure) {
+  const out = failure?.output || {};
+  const code = out?.error?.code || "";
+  const rawTarget = out?.path || out?.target || out?.filePath || out?.targetName || "";
+  const label = rawTarget ? ` "${path.basename(String(rawTarget))}"` : "";
+  let reason;
+  if (code === "FILE_NOT_FOUND" || out?.state === "not_found") {
+    reason = `الملف${label} مش موجود يا ريس`;
+  } else if (code === "FILE_LOCKED" || out?.state === "locked") {
+    reason = `الملف${label} مقفول من برنامج تاني`;
+  } else if (failure?.toolName === "closeTarget") {
+    reason = out?.message || "الحاجة دي مش مفتوحة قدامي حالياً";
+  } else {
+    reason = out?.error?.reason || out?.message || "حصلت مشكلة في الخطوة";
+  }
+  return `معلش، ${reason}، فوقفت باقي الخطوات.`;
+}
+
+/**
+ * Wraps tools for composite chains: serializes executions (even if the model emits parallel calls),
+ * records every successful step in active_state, and short-circuits any subsequent tool once a
+ * critical tool has failed (Fail-Fast) so nothing dependent on a failed result is executed.
+ */
+export function buildCompositeGuardedTools(tools, sessionId = "default") {
+  if (!tools) return tools;
+  const guard = { failed: null };
+  let queue = Promise.resolve();
+  const wrapped = {};
+  for (const [toolName, toolObj] of Object.entries(tools)) {
+    if (!toolObj?.execute) {
+      wrapped[toolName] = toolObj;
+      continue;
+    }
+    wrapped[toolName] = {
+      ...toolObj,
+      execute: (args, opts) => {
+        const run = queue.then(async () => {
+          if (guard.failed) {
+            return buildToolResult({
+              success: false,
+              verified: false,
+              state: "skipped",
+              skipped: true,
+              error: {
+                code: "CHAIN_ABORTED",
+                reason: `تم إيقاف السلسلة بعد فشل ${guard.failed.toolName}.`,
+                recoveryHint: "أصلح سبب الفشل ثم أعد الطلب.",
+              },
+              message: "اتلغت الخطوة دي لأن الخطوة اللي قبلها فشلت.",
+            });
+          }
+          const out = await toolObj.execute(args, opts);
+          if (FAIL_FAST_CRITICAL_TOOLS.has(toolName) && isToolFailure(out)) {
+            guard.failed = { toolName, output: out };
+          } else if (!isToolFailure(out)) {
+            recordToolExecutionState(sessionId, toolName, args || {}, out);
+          }
+          return out;
+        });
+        queue = run.catch(() => { });
+        return run;
+      },
+    };
+  }
+  return { tools: wrapped, guard };
+}
+
+function buildSmartStopWhen(maxSteps, { isComposite = false } = {}) {
+  const hardLimit = isComposite ? COMPOSITE_MAX_STEPS : maxSteps;
   return ({ steps }) => {
     if (!Array.isArray(steps) || steps.length === 0) return false;
-    if (steps.length >= maxSteps) return true;
+    if (steps.length >= hardLimit) return true;
+
+    // Fail-Fast Guardrail: stop immediately if any critical chain tool failed
+    if (findCriticalChainFailure(steps)) return true;
+
+    if (isComposite) {
+      const last = steps[steps.length - 1];
+      const lastResults = last?.toolResults || [];
+      if (lastResults.some((r) => getToolOutput(r)?.requiresConfirmation === true)) return true;
+      if (lastResults.some((r) => getToolOutput(r)?.error?.code === "CHAIN_ABORTED")) return true;
+      // Chain is complete when the model produces a step with no further tool calls
+      return (last?.toolCalls || []).length === 0;
+    }
 
     if (steps.length === 1) {
       const step0 = steps[0];
@@ -770,6 +895,12 @@ export function streamAiResponse({
   persistMessages = true,
 }) {
   const effectiveSessionId = String(sessionId || "default").trim() || "default";
+  const startTime = Date.now();
+  let telemetryRouteType = "1-step";
+  let telemetryModelUsed = null;
+  const telemetryToolsCalled = [];
+  let telemetryStatus = "success";
+  let telemetryErrorReason = null;
   let resolvedUsage = { ...ZERO_USAGE };
   let resolveUsagePromise;
   const usagePromise = new Promise((resolve) => {
@@ -781,6 +912,8 @@ export function streamAiResponse({
       // 1. 0-token Greeting Filter
       const greetingReply = matchGreetingFastPath(prompt);
       if (greetingReply) {
+        telemetryRouteType = "fastPath";
+        telemetryModelUsed = "fastPath";
         resolvedUsage = { ...ZERO_USAGE };
         if (persistMessages) {
           addMessage(effectiveSessionId, "user", prompt);
@@ -793,6 +926,9 @@ export function streamAiResponse({
       // 2. 0-token FastPath (User Aliases + Active State + Static Commands)
       const fastPathMatch = tryFastPath(prompt, { sessionId: effectiveSessionId });
       if (fastPathMatch) {
+        telemetryRouteType = fastPathMatch.type === "unclear_speech" ? "unclear_speech" : "fastPath";
+        telemetryModelUsed = "fastPath";
+        telemetryStatus = fastPathMatch.type === "unclear_speech" ? "unclear" : "success";
         resolvedUsage = { ...ZERO_USAGE };
         if (persistMessages) {
           addMessage(effectiveSessionId, "user", prompt);
@@ -806,6 +942,7 @@ export function streamAiResponse({
         const tc = fastRes.toolCalls?.[0];
         const tr = fastRes.toolResults?.[0];
         if (tc) {
+          telemetryToolsCalled.push(tc.toolName);
           yield { type: "tool-call", toolName: tc.toolName, args: tc.args, input: tc.input };
         }
         if (tr) {
@@ -827,15 +964,19 @@ export function streamAiResponse({
         return;
       }
 
-      // 3. Semantic Router: Top-3 tools + reportUnsupportedTask
+      // 3. Semantic Router: Top-3 tools (simple) or Top-4 tools (composite) + reportUnsupportedTask
       let routedTools = tools || aiTools;
       let routedPrimaryBox = null;
+      let isComposite = false;
       if (Object.keys(routedTools).length > 3) {
-        const routed = await routeSemantic(prompt, routedTools, 3);
+        const routed = await routeSemantic(prompt, routedTools);
         if (routed && routed.topToolNames.length > 0) {
           routedTools = routed.tools;
           routedPrimaryBox = routed.primaryDomain || routed.topBoxes?.[0]?.box || null;
         }
+        isComposite = Boolean(routed?.isComposite);
+      } else {
+        isComposite = isCompositeCommand(prompt);
       }
 
       const isFileOfficeBox =
@@ -846,14 +987,18 @@ export function streamAiResponse({
         sessionId: effectiveSessionId,
         prompt,
         history,
-        baseSystem: SYSTEM_PROMPT,
+        baseSystem: isComposite ? `${SYSTEM_PROMPT}\n${COMPOSITE_SYSTEM_HINT}` : SYSTEM_PROMPT,
         isFileOfficeBox,
         persistUserMessage: Boolean(persistMessages),
       });
 
-      const effectiveTools = withMandatoryTools(routedTools, domain);
+      const mandatoryStreamTools = withMandatoryTools(routedTools, domain);
+      const compositeGuard = isComposite
+        ? buildCompositeGuardedTools(mandatoryStreamTools, effectiveSessionId)
+        : null;
+      const effectiveTools = compositeGuard ? compositeGuard.tools : mandatoryStreamTools;
       const isChatOnly = domain === "chat";
-      const effectiveSteps = Math.max(2, maxSteps);
+      const effectiveSteps = isComposite ? COMPOSITE_MAX_STEPS : Math.max(2, maxSteps);
       const prepareStep = isChatOnly ? undefined : buildPrepareStep(domain, effectiveTools);
       const messages = ctx.messages;
 
@@ -875,12 +1020,16 @@ export function streamAiResponse({
         const timeoutMs =
           domain === "vision" || targetModel !== PRIMARY_TOOL_MODEL
             ? FALLBACK_TIMEOUT_MS
-            : PRIMARY_TIMEOUT_MS;
+            : isComposite
+              ? COMPOSITE_PRIMARY_TIMEOUT_MS
+              : PRIMARY_TIMEOUT_MS;
 
         console.log(
           `[AI Agent] Initializing streamText with model: ${targetModel} (domain: ${domain}, steps: ${effectiveSteps}, tools: ${Object.keys(effectiveTools).length}, msgs: ${messages.length})`
         );
 
+        telemetryRouteType = isComposite ? "composite" : "1-step";
+        telemetryModelUsed = targetModel;
         let streamError = null;
         const streamRes = streamText({
           model: resolveProviderModel(targetModel),
@@ -889,7 +1038,7 @@ export function streamAiResponse({
           tools: effectiveTools,
           maxSteps: effectiveSteps,
           maxRetries: 0,
-          stopWhen: buildSmartStopWhen(effectiveSteps),
+          stopWhen: buildSmartStopWhen(effectiveSteps, { isComposite }),
           ...(prepareStep ? { prepareStep } : {}),
           abortSignal: AbortSignal.timeout(timeoutMs),
           onError: ({ error }) => {
@@ -916,6 +1065,7 @@ export function streamAiResponse({
               if (chunk) streamedAssistantText += chunk;
             } else if (part.type === "tool-call") {
               collectedCalls.push(part);
+              if (part.toolName) telemetryToolsCalled.push(part.toolName);
             } else if (part.type === "tool-result") {
               collectedResults.push(part);
               const matchedCall = collectedCalls[collectedResults.length - 1];
@@ -938,7 +1088,7 @@ export function streamAiResponse({
           try {
             sdkTotalUsage =
               (await streamRes.totalUsage) || (await streamRes.usage) || null;
-          } catch (_) {}
+          } catch (_) { }
           resolvedUsage = buildNormalizedUsage(
             sdkTotalUsage || finishPartUsage,
             stepUsages
@@ -946,6 +1096,18 @@ export function streamAiResponse({
 
           if (streamError) {
             throw streamError;
+          }
+
+          // Fail-Fast: composite chain aborted after a critical tool failure -> short Egyptian explanation
+          const streamFailure =
+            compositeGuard?.guard.failed ||
+            (isComposite
+              ? findCriticalChainFailure([{ toolCalls: collectedCalls, toolResults: collectedResults }])
+              : null);
+          if (isComposite && streamFailure && !receivedText) {
+            const failReply = formatFailFastReply(streamFailure);
+            streamedAssistantText = failReply;
+            yield { type: "text-delta", text: failReply };
           }
 
           // If 1-step DIRECT_ACTION_TOOLS stopped early with no text, emit random Egyptian reply
@@ -1000,6 +1162,8 @@ export function streamAiResponse({
           }
 
           if (isBadRequestError(err)) {
+            telemetryStatus = "error";
+            telemetryErrorReason = err.message || String(err);
             console.error(`[AI 400 Bad Request on ${targetModel}]:`, err.message || err);
             if (onError) onError(err);
             return;
@@ -1013,12 +1177,25 @@ export function streamAiResponse({
               continue;
             }
           }
+          telemetryStatus = "error";
+          telemetryErrorReason = err?.message || String(err);
           console.error(`[AI onError] (model: ${targetModel}):`, err);
           if (onError) onError(err);
           return;
         }
       }
     } finally {
+      logRequestTelemetry({
+        sessionId: effectiveSessionId,
+        userQuery: prompt,
+        routeType: telemetryRouteType,
+        modelUsed: telemetryModelUsed,
+        toolsCalled: telemetryToolsCalled,
+        totalTokens: resolvedUsage?.totalTokens || 0,
+        latencyMs: Date.now() - startTime,
+        status: telemetryStatus,
+        errorReason: telemetryErrorReason,
+      });
       resolveUsagePromise(resolvedUsage);
     }
   })();
@@ -1035,7 +1212,7 @@ export function streamAiResponse({
 /**
  * Wrap tools for safe dryRun simulation when testing without spawning desktop windows
  */
-export function buildDryRunTools(tools) {
+export function buildDryRunTools(tools, { strictFs = false } = {}) {
   if (!tools) return tools;
   const effectiveTools = {};
   for (const [toolName, toolObj] of Object.entries(tools)) {
@@ -1170,6 +1347,28 @@ export function buildDryRunTools(tools) {
           };
         }
         if (toolName === "fileOperation") {
+          if (strictFs && args?.action === "open" && args?.target) {
+            const rawT = String(args.target).trim();
+            const resolvedT = path.isAbsolute(rawT)
+              ? rawT
+              : path.join(os.homedir(), "Desktop", rawT);
+            if (!fs.existsSync(resolvedT)) {
+              return {
+                success: false,
+                verified: false,
+                state: "not_found",
+                dryRun: true,
+                action: "open",
+                path: resolvedT,
+                error: {
+                  code: "FILE_NOT_FOUND",
+                  reason: `الملف أو المجلد غير موجود: ${resolvedT}`,
+                  recoveryHint: "تأكد من اسم الملف.",
+                },
+                message: `[محاكاة آمنة dryRun]: الملف غير موجود ${resolvedT}`,
+              };
+            }
+          }
           if (args?.action === "delete" && !args?.confirmed) {
             return {
               success: false,
@@ -1229,6 +1428,50 @@ export async function executeFastPathMatch(
   dryRun = false,
   sessionId = "default"
 ) {
+  if (fastPathMatch?.type === "audit_report") {
+    const { filePath } = generateAuditExcelReport({ days: 7 });
+    if (!dryRun) {
+      try {
+        const child = spawn("cmd", ["/c", "start", "", filePath], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        child.unref();
+      } catch (err) {
+        console.warn("[FastPath Audit] Failed to open Excel:", err?.message || err);
+      }
+    }
+    return {
+      text: fastPathMatch.reply,
+      steps: [],
+      toolCalls: [],
+      toolResults: [],
+      tokens: 0,
+      usage: { ...ZERO_USAGE },
+      meta: { fastPath: true, type: "audit_report", filePath, sessionId },
+    };
+  }
+
+  // 0-token conversational replies (greeting / unclear-noisy speech): no tool calls at all
+  if (fastPathMatch?.type === "greeting" || fastPathMatch?.type === "unclear_speech") {
+    return {
+      text: fastPathMatch.reply,
+      steps: [],
+      toolCalls: [],
+      toolResults: [],
+      tokens: 0,
+      usage: { ...ZERO_USAGE },
+      meta: {
+        model: "local-fast-path",
+        attempts: 0,
+        fastPath: true,
+        fastPathType: fastPathMatch.type,
+        tokensUsed: 0,
+      },
+    };
+  }
+
   let execResult;
   let toolNameUsed;
   let toolArgsUsed;
@@ -1462,6 +1705,7 @@ export async function runAgent({
   persistMessages = undefined,
 }) {
   const effectiveSessionId = String(sessionId || "default").trim() || "default";
+  const startTime = Date.now();
   const shouldPersistMessages =
     persistMessages !== undefined
       ? Boolean(persistMessages)
@@ -1485,22 +1729,48 @@ export async function runAgent({
     if (shouldPersistMessages && fastRes.text) {
       addMessage(effectiveSessionId, "assistant", fastRes.text);
     }
+    logRequestTelemetry({
+      sessionId: effectiveSessionId,
+      userQuery: prompt,
+      routeType: fastPathMatch.type === "unclear_speech" ? "unclear_speech" : "fastPath",
+      modelUsed: "fastPath",
+      toolsCalled: (fastRes.toolCalls || []).map((tc) => tc.toolName),
+      totalTokens: 0,
+      latencyMs: Date.now() - startTime,
+      status: fastPathMatch.type === "unclear_speech" ? "unclear" : "success",
+      errorReason: null,
+    });
     return fastRes;
   }
 
   if (!isAiConfigured()) {
+    logRequestTelemetry({
+      sessionId: effectiveSessionId,
+      userQuery: prompt,
+      routeType: "1-step",
+      modelUsed: null,
+      toolsCalled: [],
+      totalTokens: 0,
+      latencyMs: Date.now() - startTime,
+      status: "error",
+      errorReason: "GOOGLE_GENERATIVE_AI_API_KEY_MISSING",
+    });
     throw new Error("GOOGLE_GENERATIVE_AI_API_KEY_MISSING");
   }
 
-  // 2. Semantic Router: pass ONLY the Top-3 closest tools + reportUnsupportedTask
+  // 2. Semantic Router: Top-3 tools (simple, 1-Step) or Top-4 tools (composite, up to 5 steps) + reportUnsupportedTask
   let routedTools = tools || aiTools;
+  let isComposite = isCompositeCommand(prompt);
   let routingMeta = {
     method: "pre-filtered",
     primaryBox: domain,
     topToolNames: Object.keys(routedTools),
+    complexity: isComposite ? "composite" : "simple",
+    maxSteps: isComposite ? COMPOSITE_MAX_STEPS : 1,
   };
   if (Object.keys(routedTools).length > 3) {
-    const routed = await routeSemantic(prompt, routedTools, 3);
+    const routed = await routeSemantic(prompt, routedTools);
+    isComposite = Boolean(routed?.isComposite);
     if (routed && routed.topToolNames.length > 0) {
       routedTools = routed.tools;
       routingMeta = {
@@ -1508,6 +1778,8 @@ export async function runAgent({
         primaryBox: routed.primaryDomain || routed.topBoxes?.[0]?.box || domain,
         topToolNames: routed.topToolNames,
         routingLatencyMs: routed.latencyMs,
+        complexity: routed.complexity,
+        maxSteps: routed.maxSteps,
       };
     }
   }
@@ -1520,13 +1792,19 @@ export async function runAgent({
     sessionId: effectiveSessionId,
     prompt,
     history,
-    baseSystem: system,
+    baseSystem: isComposite ? `${system}\n${COMPOSITE_SYSTEM_HINT}` : system,
     isFileOfficeBox,
     persistUserMessage: shouldPersistMessages,
   });
 
   const mandatoryTools = withMandatoryTools(routedTools, domain);
-  const effectiveTools = dryRun ? buildDryRunTools(mandatoryTools) : mandatoryTools;
+  const baseEffectiveTools = dryRun
+    ? buildDryRunTools(mandatoryTools, { strictFs: isComposite })
+    : mandatoryTools;
+  const compositeGuard = isComposite
+    ? buildCompositeGuardedTools(baseEffectiveTools, effectiveSessionId)
+    : null;
+  const effectiveTools = compositeGuard ? compositeGuard.tools : baseEffectiveTools;
 
   const primaryModel =
     model && model !== "gemma-4-31b-it" ? model : PRIMARY_TOOL_MODEL;
@@ -1543,7 +1821,8 @@ export async function runAgent({
         : [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
 
   const messages = contextInfo.messages;
-  const effectiveMaxSteps = domain === "vision" ? 2 : Math.max(2, maxSteps);
+  const effectiveMaxSteps =
+    domain === "vision" ? 2 : isComposite ? COMPOSITE_MAX_STEPS : Math.max(2, maxSteps);
   const prepareStep = buildPrepareStep(domain, effectiveTools);
 
   let result = null;
@@ -1558,7 +1837,9 @@ export async function runAgent({
     const timeoutMs =
       domain === "vision" || targetModel !== PRIMARY_TOOL_MODEL
         ? FALLBACK_TIMEOUT_MS
-        : PRIMARY_TIMEOUT_MS;
+        : isComposite
+          ? COMPOSITE_PRIMARY_TIMEOUT_MS
+          : PRIMARY_TIMEOUT_MS;
     try {
       result = await generateText({
         model: resolveProviderModel(targetModel),
@@ -1567,7 +1848,7 @@ export async function runAgent({
         tools: effectiveTools,
         maxSteps: effectiveMaxSteps,
         maxRetries: 0,
-        stopWhen: buildSmartStopWhen(effectiveMaxSteps),
+        stopWhen: buildSmartStopWhen(effectiveMaxSteps, { isComposite }),
         ...(prepareStep ? { prepareStep } : {}),
         abortSignal: AbortSignal.timeout(timeoutMs),
       });
@@ -1658,6 +1939,14 @@ export async function runAgent({
   }));
 
   let finalText = result.text || "";
+
+  // Fail-Fast composite abort: explain the failure briefly in Egyptian Arabic (0 extra tokens)
+  const chainFailure =
+    compositeGuard?.guard.failed ||
+    (isComposite ? findCriticalChainFailure(result.steps || []) : null);
+  if (isComposite && chainFailure) {
+    finalText = formatFailFastReply(chainFailure);
+  }
 
   if (toolCalls.length === 0 && finalText) {
     const recovery = await recoverLeakedJsonTools(finalText, effectiveTools);
@@ -1772,6 +2061,18 @@ export async function runAgent({
     step0PromptTokens,
   };
 
+  logRequestTelemetry({
+    sessionId: effectiveSessionId,
+    userQuery: prompt,
+    routeType: isComposite ? "composite" : "1-step",
+    modelUsed: usedModel,
+    toolsCalled: toolCalls.map((tc) => tc.toolName),
+    totalTokens: normalizedUsage.totalTokens,
+    latencyMs: Date.now() - startTime,
+    status: "success",
+    errorReason: null,
+  });
+
   return {
     text: finalText,
     steps: result.steps || [],
@@ -1791,6 +2092,11 @@ export async function runAgent({
       summaryInjected: Boolean(contextInfo.summary),
       activeContextInjected: contextInfo.activeLine || null,
       jitFilesInjected: contextInfo.jitFiles.map((f) => f.name),
+      isComposite,
+      complexity: isComposite ? "composite" : "simple",
+      maxSteps: isComposite ? COMPOSITE_MAX_STEPS : 1,
+      failFastTriggered: Boolean(isComposite && chainFailure),
+      failFastTool: chainFailure?.toolName || null,
     },
   };
 }

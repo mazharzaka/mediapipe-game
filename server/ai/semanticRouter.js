@@ -158,6 +158,26 @@ function normalizeArabicText(text) {
     .trim();
 }
 
+const COMPOSITE_CONNECTOR_REGEX =
+  /(?:^|\s)(?:وبعدين|بعدين|وبعد\s+كده|وبعدها|ثم)(?=\s|$)|\s+(?:وقولي|وقول\s+لي|وقل\s+لي|ووريني|واعرضلي|واعرض\s+لي|وشوفلي|وشوف\s+لي|ولخصلي|ولخص\s+لي|واشرحلي|واشرح\s+لي|وبلغني)(?=\s|$)|\b(?:and\s+then|then)\b/i;
+
+const COMPOSITE_CHAINED_VERBS_REGEX =
+  /(?:^|\s)(?:افتح|شغل|هات|جيب|اقرا|اعرض|وريني|شوف|افحص|بص|التقط|ابحث|دور|انشئ|اعمل|عدل|حدث|اكتب|سجل|امسح|احذف|اقفل|قفل|صغر|كبر|نزل|ارفع|علي|وطي|اكتم|وقف|نفذ|رستر)(?:ه|ها|هم|لي|لنا|ني|ك)?(?=\s).+?\s+و(?:افتح|شغل|هات|جيب|اقرا|اعرض|وريني|شوف|افحص|بص|ابحث|دور|انشئ|اعمل|عدل|حدث|اكتب|سجل|لخص|ترجم|اشرح|احسب|امسح|احذف|اقفل|قفل|صغر|كبر|نزل|ارفع|علي|وطي|اكتم|ميوت|وقف|نفذ|قول|ابعت|ارسل)(?:ه|ها|هم|لي|لنا|ني|ك)?(?=\s|$)|(?:^|\s)(?:open|read|fetch|get|list|show|check|run|play)\b.+?\s+and\s+(?:open|close|edit|update|write|summarize|check|play|mute|delete|run|list|show)\b/i;
+
+/**
+ * Detects multi-step composite commands (P1-C), e.g.:
+ * "هات ... وعدّل", "اقرأ ... ولخص", "افتح ... واكتب", "شوف ... واقفل",
+ * or sequential connectors like "وبعدين", "ثم", "وقولي".
+ */
+export function isCompositeCommand(query) {
+  const norm = normalizeArabicText(query)
+    .replace(/[؟?!.,،؛:"'()\[\]{}]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!norm) return false;
+  return COMPOSITE_CONNECTOR_REGEX.test(norm) || COMPOSITE_CHAINED_VERBS_REGEX.test(norm);
+}
+
 /**
  * Checks whether the query contains an explicit OS/device/power/screen target
  * required before exposing computer power controls (controlPower).
@@ -244,8 +264,20 @@ export async function ensureToolVectors() {
 /**
  * Safe keyword-based fallback when Google Embedding API is unavailable (503 / 429 / offline).
  */
-export function keywordFallbackRoute(query, availableTools = null, topK = 3) {
+export function keywordFallbackRoute(query, availableTools = null, topK = null) {
   const start = performance.now();
+  const isComposite = isCompositeCommand(query);
+  const complexity = isComposite ? "composite" : "simple";
+  const maxSteps = isComposite ? 5 : 1;
+  const effectiveTopK =
+    typeof topK === "number" && topK > 0
+      ? isComposite
+        ? Math.max(topK, 4)
+        : topK
+      : isComposite
+        ? 4
+        : 3;
+
   const normQuery = normalizeArabicText(query);
   const allowPowerBox = hasExplicitPowerTarget(query);
   const queryTokens = new Set(normQuery.split(/\s+/).filter((t) => t.length >= 2));
@@ -284,9 +316,9 @@ export function keywordFallbackRoute(query, availableTools = null, topK = 3) {
   });
 
   boxScores.sort((a, b) => b.score - a.score);
-  const topBoxes = boxScores.slice(0, topK);
+  const topBoxes = boxScores.slice(0, effectiveTopK);
 
-  const selectedToolNames = selectTopToolsFromBoxes(topBoxes, availableTools, topK);
+  const selectedToolNames = selectTopToolsFromBoxes(topBoxes, availableTools, effectiveTopK);
   const toolsSubset = pickToolObjects(selectedToolNames, availableTools);
 
   return {
@@ -294,6 +326,9 @@ export function keywordFallbackRoute(query, availableTools = null, topK = 3) {
     topToolNames: selectedToolNames,
     tools: toolsSubset,
     primaryDomain: topBoxes[0]?.box || "system_cli",
+    isComposite,
+    complexity,
+    maxSteps,
     method: "keyword-fallback",
     latencyMs: Math.round((performance.now() - start) * 100) / 100,
   };
@@ -337,14 +372,27 @@ function pickToolObjects(toolNames, availableTools) {
 }
 
 /**
- * Routes a user query to the Top-3 closest boxes and Top-3 closest tools
+ * Routes a user query to the Top-3 closest boxes/tools for simple commands (1-Step),
+ * or expands to Top-4 tools with complexity='composite' and maxSteps=5 for composite commands,
  * using gemini-embedding-001 + cached local vectors, with automatic keyword fallback.
  */
-export async function routeSemantic(query, availableTools = null, topK = 3) {
+export async function routeSemantic(query, availableTools = null, topK = null) {
   const start = performance.now();
   const cleanQuery = String(query || "").trim();
+  const isComposite = isCompositeCommand(cleanQuery);
+  const complexity = isComposite ? "composite" : "simple";
+  const maxSteps = isComposite ? 5 : 1;
+  const effectiveTopK =
+    typeof topK === "number" && topK > 0
+      ? isComposite
+        ? Math.max(topK, 4)
+        : topK
+      : isComposite
+        ? 4
+        : 3;
+
   if (!cleanQuery) {
-    return keywordFallbackRoute("", availableTools, topK);
+    return keywordFallbackRoute("", availableTools, effectiveTopK);
   }
 
   try {
@@ -382,6 +430,9 @@ export async function routeSemantic(query, availableTools = null, topK = 3) {
     }
 
     const allowPowerBox = hasExplicitPowerTarget(cleanQuery);
+    const hasVisionKw = /(?:شاشه|شايف|قدامك|بص|اقرا|مكبر|زوم)/i.test(
+      normalizeArabicText(cleanQuery)
+    );
     const rankedBoxes = Object.entries(TOOL_BOXES)
       .filter(([boxId]) => boxId !== "power" || allowPowerBox)
       .map(([boxId, box]) => {
@@ -396,7 +447,7 @@ export async function routeSemantic(query, availableTools = null, topK = 3) {
       })
       .sort((a, b) => b.score - a.score);
 
-    const topBoxes = rankedBoxes.slice(0, topK);
+    const topBoxes = rankedBoxes.slice(0, effectiveTopK);
     const allowed = availableTools ? new Set(Object.keys(availableTools)) : null;
 
     // Weight each tool by its own best example similarity + its parent box's score
@@ -406,8 +457,13 @@ export async function routeSemantic(query, availableTools = null, topK = 3) {
     const topBoxScore = topBoxes[0]?.score || 0;
 
     for (const b of topBoxes) {
-      // Do not leak heavy vision tools into non-vision queries unless vision is #1 or very close
-      if (b.box === "vision" && topBoxes[0]?.box !== "vision" && topBoxScore - b.score > 0.02) {
+      // Do not leak heavy vision tools into non-vision queries unless vision is #1, very close, or explicitly mentioned
+      if (
+        b.box === "vision" &&
+        topBoxes[0]?.box !== "vision" &&
+        !hasVisionKw &&
+        topBoxScore - b.score > 0.02
+      ) {
         continue;
       }
       for (const t of b.tools) {
@@ -422,12 +478,30 @@ export async function routeSemantic(query, availableTools = null, topK = 3) {
 
     const topToolNames = Object.keys(toolWeightedScore)
       .sort((a, b) => toolWeightedScore[b] - toolWeightedScore[a])
-      .slice(0, topK);
+      .slice(0, effectiveTopK);
+
+    // For composite multi-step queries, ensure Box #2's best tool is also represented if eligible
+    if (isComposite && topBoxes[1]) {
+      const skipSecondVision =
+        topBoxes[1].box === "vision" &&
+        topBoxes[0]?.box !== "vision" &&
+        !hasVisionKw &&
+        topBoxScore - topBoxes[1].score > 0.02;
+      if (!skipSecondVision) {
+        const secondBoxTool = topBoxes[1].tools.find(
+          (t) => (!allowed || allowed.has(t)) && !topToolNames.includes(t)
+        );
+        if (secondBoxTool) {
+          if (topToolNames.length >= effectiveTopK) topToolNames.pop();
+          topToolNames.push(secondBoxTool);
+        }
+      }
+    }
 
     // Ensure Box #1's best tool is always included if available
     const bestBoxTool = topBoxes[0]?.tools.find((t) => !allowed || allowed.has(t));
     if (bestBoxTool && !topToolNames.includes(bestBoxTool)) {
-      if (topToolNames.length >= topK) topToolNames.pop();
+      if (topToolNames.length >= effectiveTopK) topToolNames.pop();
       topToolNames.unshift(bestBoxTool);
     }
 
@@ -438,6 +512,9 @@ export async function routeSemantic(query, availableTools = null, topK = 3) {
       topToolNames,
       tools: toolsSubset,
       primaryDomain: topBoxes[0]?.box || "system_cli",
+      isComposite,
+      complexity,
+      maxSteps,
       method: "semantic",
       latencyMs: Math.round((performance.now() - start) * 100) / 100,
     };
@@ -445,6 +522,6 @@ export async function routeSemantic(query, availableTools = null, topK = 3) {
     console.warn(
       `[SemanticRouter] Embedding failed (${err.message || err}), using keyword fallback.`
     );
-    return keywordFallbackRoute(cleanQuery, availableTools, topK);
+    return keywordFallbackRoute(cleanQuery, availableTools, effectiveTopK);
   }
 }

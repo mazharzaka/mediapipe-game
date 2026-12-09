@@ -101,6 +101,22 @@ export function getDb() {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_file_index_norm ON file_index(normalized_name);
+
+    CREATE TABLE IF NOT EXISTS request_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_id TEXT,
+      user_query TEXT NOT NULL,
+      route_type TEXT,
+      model_used TEXT,
+      tools_called TEXT,
+      total_tokens INTEGER DEFAULT 0,
+      latency_ms INTEGER DEFAULT 0,
+      status TEXT,
+      error_reason TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_request_logs_created_at ON request_logs(created_at);
+    CREATE INDEX IF NOT EXISTS idx_request_logs_status ON request_logs(status);
   `);
 
   // Safe migration check in case an older messages table lacked is_compacted
@@ -803,4 +819,97 @@ export function searchFileIndex(query, limit = 5) {
 
   scored.sort((a, b) => b.score - a.score);
   return scored.slice(0, limit);
+}
+
+/**
+ * Safely log request telemetry into request_logs without throwing or blocking response.
+ */
+export function logRequestTelemetry(entry = {}) {
+  try {
+    const db = getDb();
+    const sessionId = entry.sessionId ? String(entry.sessionId) : "default";
+    const userQuery = entry.userQuery != null ? String(entry.userQuery) : "";
+    const routeType = entry.routeType ? String(entry.routeType) : null;
+    const modelUsed = entry.modelUsed ? String(entry.modelUsed) : null;
+    const toolsCalled = Array.isArray(entry.toolsCalled)
+      ? JSON.stringify(entry.toolsCalled)
+      : entry.toolsCalled != null
+        ? String(entry.toolsCalled)
+        : null;
+    const totalTokens = Number.isFinite(Number(entry.totalTokens))
+      ? Math.max(0, Math.round(Number(entry.totalTokens)))
+      : 0;
+    const latencyMs = Number.isFinite(Number(entry.latencyMs))
+      ? Math.max(0, Math.round(Number(entry.latencyMs)))
+      : 0;
+    const status = entry.status ? String(entry.status) : "success";
+    const errorReason = entry.errorReason ? String(entry.errorReason) : null;
+
+    db.prepare(`
+      INSERT INTO request_logs (
+        session_id, user_query, route_type, model_used,
+        tools_called, total_tokens, latency_ms, status, error_reason
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      sessionId,
+      userQuery,
+      routeType,
+      modelUsed,
+      toolsCalled,
+      totalTokens,
+      latencyMs,
+      status,
+      errorReason
+    );
+  } catch (err) {
+    console.warn("[Telemetry] logRequestTelemetry failed:", err?.message || err);
+  }
+}
+
+/**
+ * Return aggregated KPIs and ordered request_logs for the past N days.
+ */
+export function getAuditReport({ days = 7 } = {}) {
+  const safeDays = Math.max(1, Math.min(365, Number.parseInt(days, 10) || 7));
+  const db = getDb();
+  const modifier = `-${safeDays} days`;
+
+  const rows = db
+    .prepare(
+      `SELECT id, session_id, user_query, route_type, model_used, tools_called,
+              total_tokens, latency_ms, status, error_reason, created_at
+       FROM request_logs
+       WHERE created_at >= datetime('now', ?)
+       ORDER BY created_at DESC, id DESC`
+    )
+    .all(modifier);
+
+  const totalRequests = rows.length;
+  let successCount = 0;
+  let zeroTokenCount = 0;
+  let totalTokensSum = 0;
+  let totalLatencySum = 0;
+
+  for (const r of rows) {
+    if (r.status === "success") successCount += 1;
+    const tokens = Number(r.total_tokens) || 0;
+    const latency = Number(r.latency_ms) || 0;
+    if (tokens === 0) zeroTokenCount += 1;
+    totalTokensSum += tokens;
+    totalLatencySum += latency;
+  }
+
+  const summary = {
+    days: safeDays,
+    totalRequests,
+    successRate: totalRequests > 0 ? Number(((successCount / totalRequests) * 100).toFixed(2)) : 0,
+    avgTokens: totalRequests > 0 ? Math.round(totalTokensSum / totalRequests) : 0,
+    avgLatencyMs: totalRequests > 0 ? Math.round(totalLatencySum / totalRequests) : 0,
+    zeroTokenRate: totalRequests > 0 ? Number(((zeroTokenCount / totalRequests) * 100).toFixed(2)) : 0,
+  };
+
+  return {
+    summary,
+    logs: rows,
+  };
 }
