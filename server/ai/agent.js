@@ -9,6 +9,7 @@ import { z } from "zod";
 import { env, isAiConfigured } from "../config/env.js";
 import { aiTools } from "./tools.js";
 import { resolveSmartUrl, normalizeTabTargetTitle } from "./tools/browserTools.js";
+import { getDesktopAndDownloadDirs } from "./tools/officeFileTools.js";
 import { buildToolResult } from "./utils/windowsShell.js";
 import { matchZeroTokenFastPath, tryFastPath } from "./fastPath.js";
 import { generateAuditExcelReport } from "./auditReport.js";
@@ -23,6 +24,14 @@ import {
   logRequestTelemetry,
 } from "./memoryStore.js";
 import * as nutService from "../services/nutService.js";
+import {
+  buildCloudLadder,
+  isModelCircuitOpen,
+  recordModelFailure,
+  recordModelSuccess,
+  DEFAULT_ATTEMPT_TIMEOUT_MS,
+  CIRCUIT_BREAKER_COOLDOWN_MS,
+} from "./llmClient.js";
 
 const SYSTEM_PROMPT = `أنت "ظاظا"، مساعد تحكم بالكمبيوتر (Tool-Only). رد بالعامية المصرية المختصرة (5-10 كلمات، بلا إيموجي).
 نفّذ بأداة مناسبة (للرامات وحالة الجهاز: getSystemStatus فقط)، أو reportUnsupportedTask لغير المدعوم.
@@ -162,6 +171,9 @@ export function buildAgentContext({
 
   let jitFiles = [];
   if (isFileOfficeBox) {
+    systemParts.push(
+      `[قاعدة الملفات]: عند السؤال عن محتوى أو أرقام أو تفاصيل داخل ملف PDF أو Excel، استخدم searchDocumentContent بدلاً من مجرد فتح الملف.`
+    );
     jitFiles = searchFileIndex(prompt, 5);
     if (jitFiles.length > 0) {
       const filesLine = jitFiles.map((f) => `${f.name} -> ${f.path}`).join(" | ");
@@ -179,23 +191,22 @@ export function buildAgentContext({
   };
 }
 
-export const PRIMARY_TOOL_MODEL = "gemini-3.1-flash-lite";
-export const FALLBACK_MODELS = ["openai/gpt-oss-120b"];
-export const PRIMARY_TIMEOUT_MS = 4500;
-export const FALLBACK_TIMEOUT_MS = 25000;
-export const CIRCUIT_COOLDOWN_MS = 60000;
-
-let primaryCircuitOpenUntil = 0;
+export const PRIMARY_TOOL_MODEL = "openai/gpt-oss-120b";
+export const FALLBACK_MODELS = [
+  "llama-3.3-70b-versatile",
+  "gemini-flash-lite-latest",
+  "gemini-3.1-flash-lite",
+];
+export const PRIMARY_TIMEOUT_MS = DEFAULT_ATTEMPT_TIMEOUT_MS; // 5500ms
+export const FALLBACK_TIMEOUT_MS = DEFAULT_ATTEMPT_TIMEOUT_MS; // 5500ms
+export const CIRCUIT_COOLDOWN_MS = CIRCUIT_BREAKER_COOLDOWN_MS; // 5 minutes
 
 export function isPrimaryCircuitOpen() {
-  return Date.now() < primaryCircuitOpenUntil;
+  return isModelCircuitOpen(PRIMARY_TOOL_MODEL);
 }
 
 export function tripPrimaryCircuit(reason = "") {
-  primaryCircuitOpenUntil = Date.now() + CIRCUIT_COOLDOWN_MS;
-  console.warn(
-    `[CircuitBreaker] Tripped for ${PRIMARY_TOOL_MODEL} (cooldown 60s). Reason: ${reason}`
-  );
+  recordModelFailure(PRIMARY_TOOL_MODEL, new Error(reason || "429"));
 }
 
 /**
@@ -806,24 +817,22 @@ export async function generateAiResponse({
   }
 
   const effectiveTools = withMandatoryTools(tools);
-  const primaryModel =
-    model && model !== "gemma-4-31b-it" ? model : PRIMARY_TOOL_MODEL;
-  const skipPrimary = primaryModel === PRIMARY_TOOL_MODEL && isPrimaryCircuitOpen();
-  const candidateModels = skipPrimary
-    ? [...FALLBACK_MODELS]
-    : [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
+  const requestedModel =
+    model && model !== "gemma-4-31b-it" ? model : undefined;
+  const candidateModels = buildCloudLadder({
+    primaryModel: requestedModel,
+    multimodalOnly: domain === "vision",
+    timeoutMs: DEFAULT_ATTEMPT_TIMEOUT_MS,
+  }).map((c) => c.modelName);
   const messages = formatMessages(history, prompt);
   const prepareStep = buildPrepareStep(domain, effectiveTools);
 
   let lastError = null;
   for (let i = 0; i < candidateModels.length; i++) {
     const targetModel = candidateModels[i];
-    const timeoutMs =
-      domain === "vision" || targetModel !== PRIMARY_TOOL_MODEL
-        ? FALLBACK_TIMEOUT_MS
-        : PRIMARY_TIMEOUT_MS;
+    const timeoutMs = DEFAULT_ATTEMPT_TIMEOUT_MS;
     try {
-      return await generateText({
+      const res = await generateText({
         model: resolveProviderModel(targetModel),
         system: SYSTEM_PROMPT,
         messages,
@@ -834,19 +843,17 @@ export async function generateAiResponse({
         ...(prepareStep ? { prepareStep } : {}),
         abortSignal: AbortSignal.timeout(timeoutMs),
       });
+      recordModelSuccess(targetModel);
+      return res;
     } catch (err) {
       lastError = err;
       if (isBadRequestError(err)) {
         console.error(`[AI 400 Bad Request on ${targetModel}]:`, err.message || err);
         throw err;
       }
-      if (isDemandOrQuotaError(err)) {
-        if (targetModel === PRIMARY_TOOL_MODEL) {
-          tripPrimaryCircuit(err.message || err.name);
-        }
-        if (i < candidateModels.length - 1) {
-          continue;
-        }
+      recordModelFailure(targetModel, err);
+      if (isDemandOrQuotaError(err) && i < candidateModels.length - 1) {
+        continue;
       }
       throw err;
     }
@@ -969,7 +976,7 @@ export function streamAiResponse({
       let routedPrimaryBox = null;
       let isComposite = false;
       if (Object.keys(routedTools).length > 3) {
-        const routed = await routeSemantic(prompt, routedTools);
+        const routed = await routeSemantic(prompt, routedTools, null, history);
         if (routed && routed.topToolNames.length > 0) {
           routedTools = routed.tools;
           routedPrimaryBox = routed.primaryDomain || routed.topBoxes?.[0]?.box || null;
@@ -1002,27 +1009,18 @@ export function streamAiResponse({
       const prepareStep = isChatOnly ? undefined : buildPrepareStep(domain, effectiveTools);
       const messages = ctx.messages;
 
-      const primaryModel =
-        model && model !== "gemma-4-31b-it" ? model : PRIMARY_TOOL_MODEL;
-      const skipPrimary =
-        domain !== "vision" &&
-        primaryModel === PRIMARY_TOOL_MODEL &&
-        isPrimaryCircuitOpen();
-      const candidateModels =
-        domain === "vision"
-          ? [primaryModel]
-          : skipPrimary
-            ? [...FALLBACK_MODELS]
-            : [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
+      const requestedModel =
+        model && model !== "gemma-4-31b-it" ? model : undefined;
+      const candidateModels = buildCloudLadder({
+        primaryModel: requestedModel,
+        multimodalOnly: domain === "vision",
+        preferGoogle: isComposite && !requestedModel,
+        timeoutMs: DEFAULT_ATTEMPT_TIMEOUT_MS,
+      }).map((c) => c.modelName);
 
       for (let i = 0; i < candidateModels.length; i++) {
         const targetModel = candidateModels[i];
-        const timeoutMs =
-          domain === "vision" || targetModel !== PRIMARY_TOOL_MODEL
-            ? FALLBACK_TIMEOUT_MS
-            : isComposite
-              ? COMPOSITE_PRIMARY_TIMEOUT_MS
-              : PRIMARY_TIMEOUT_MS;
+        const timeoutMs = DEFAULT_ATTEMPT_TIMEOUT_MS;
 
         console.log(
           `[AI Agent] Initializing streamText with model: ${targetModel} (domain: ${domain}, steps: ${effectiveSteps}, tools: ${Object.keys(effectiveTools).length}, msgs: ${messages.length})`
@@ -1453,8 +1451,12 @@ export async function executeFastPathMatch(
     };
   }
 
-  // 0-token conversational replies (greeting / unclear-noisy speech): no tool calls at all
-  if (fastPathMatch?.type === "greeting" || fastPathMatch?.type === "unclear_speech") {
+  // 0-token conversational replies (greeting / unclear-noisy speech / time_date): no tool calls at all
+  if (
+    fastPathMatch?.type === "greeting" ||
+    fastPathMatch?.type === "unclear_speech" ||
+    fastPathMatch?.type === "time_date"
+  ) {
     return {
       text: fastPathMatch.reply,
       steps: [],

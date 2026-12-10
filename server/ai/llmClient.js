@@ -13,12 +13,101 @@ const __dirname = path.dirname(__filename);
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 dotenv.config();
 
+// In-Memory Circuit Breaker Health Map per model
+export const CIRCUIT_BREAKER_THRESHOLD = 2;
+export const CIRCUIT_BREAKER_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
+export const DEFAULT_ATTEMPT_TIMEOUT_MS = 5500;
+export const modelHealthMap = new Map();
+
+export function isCircuitBreakerTriggerError(err) {
+  if (!err) return false;
+  const status =
+    err.statusCode ||
+    err.status ||
+    err.lastError?.statusCode ||
+    err.lastError?.status;
+  const msg = (err.message || String(err)).toLowerCase();
+
+  const isTimeout =
+    err.name === 'TimeoutError' ||
+    err.name === 'AbortError' ||
+    msg.includes('timeout') ||
+    msg.includes('aborted') ||
+    msg.includes('deadline');
+
+  const isRateLimit =
+    status === 429 ||
+    msg.includes('429') ||
+    msg.includes('quota') ||
+    msg.includes('rate limit') ||
+    msg.includes('resource has been exhausted');
+
+  const isUnavailable =
+    status === 503 ||
+    msg.includes('503') ||
+    msg.includes('overloaded') ||
+    msg.includes('high demand') ||
+    msg.includes('unavailable');
+
+  return isTimeout || isRateLimit || isUnavailable;
+}
+
+export function isModelCircuitOpen(modelName) {
+  const entry = modelHealthMap.get(modelName);
+  if (!entry || !entry.cooldownUntil) return false;
+  if (Date.now() < entry.cooldownUntil) {
+    return true;
+  }
+  // Cooldown expired: auto-reset to half-open/healthy so it can be re-tested
+  entry.cooldownUntil = 0;
+  entry.consecutiveFailures = 0;
+  return false;
+}
+
+export function recordModelFailure(modelName, err) {
+  const existing = modelHealthMap.get(modelName) || {
+    consecutiveFailures: 0,
+    cooldownUntil: 0,
+    lastError: null,
+  };
+  const errMsg = err?.message || String(err || 'Unknown error');
+  existing.lastError = errMsg;
+
+  if (isCircuitBreakerTriggerError(err)) {
+    existing.consecutiveFailures += 1;
+    if (existing.consecutiveFailures >= CIRCUIT_BREAKER_THRESHOLD) {
+      existing.cooldownUntil = Date.now() + CIRCUIT_BREAKER_COOLDOWN_MS;
+      console.warn(
+        `[CircuitBreaker] 🔴 OPEN for ${modelName} for 5m (failures=${existing.consecutiveFailures}): ${errMsg}`
+      );
+    }
+  }
+  modelHealthMap.set(modelName, existing);
+  return existing;
+}
+
+export function recordModelSuccess(modelName) {
+  modelHealthMap.set(modelName, {
+    consecutiveFailures: 0,
+    cooldownUntil: 0,
+    lastError: null,
+  });
+}
+
+export function resetCircuitBreaker(modelName = null) {
+  if (modelName) {
+    modelHealthMap.delete(modelName);
+  } else {
+    modelHealthMap.clear();
+  }
+}
+
 // Reference Quota Limits
 export const QUOTA_LIMITS = {
-  'gemini-3.1-flash-lite': { rpm: 15, rpd: 1000, provider: 'google' },
-  'gemma-4-31b-it': { rpm: 30, rpd: 1000, provider: 'google' },
   'openai/gpt-oss-120b': { rpm: 30, rpd: 1000, provider: 'groq' },
-  'openrouter/free': { rpm: 20, rpd: 500, provider: 'openrouter' },
+  'llama-3.1-8b-instant': { rpm: 30, rpd: 1000, provider: 'groq' },
+  'gemini-flash-lite-latest': { rpm: 15, rpd: 1000, provider: 'google' },
+  'gemini-3.1-flash-lite': { rpm: 15, rpd: 1000, provider: 'google' },
 };
 
 function getTodayString() {
@@ -193,10 +282,16 @@ function getGroqApiKey(override) {
 }
 
 /**
- * Translates low-level errors (429, 503, Timeout, Auth) into friendly Arabic messages
+ * Translates low-level errors (429, 503, Timeout, Auth) into accurate Arabic messages
  */
-export function translateFallbackReason(err) {
-  if (!err) return 'فشل غير محدد في السيرفر الأساسي، تم التحويل تلقائياً إلى Groq.';
+export function translateFallbackReason(
+  err,
+  failedProvider = 'google',
+  nextProvider = 'groq',
+  nextModel = ''
+) {
+  const targetLabel = nextModel ? `${nextProvider} (${nextModel})` : nextProvider;
+  if (!err) return `فشل غير محدد في ${failedProvider}، تم التحويل تلقائياً إلى ${targetLabel}.`;
 
   const status =
     err.statusCode ||
@@ -213,7 +308,7 @@ export function translateFallbackReason(err) {
     msg.includes('aborted') ||
     msg.includes('deadline')
   ) {
-    return 'انتهت مهلة استجابة سيرفر جوجل (Timeout)، تم التحويل تلقائياً إلى Groq.';
+    return `انتهت مهلة استجابة ${failedProvider} (Timeout)، تم التحويل تلقائياً إلى ${targetLabel}.`;
   }
 
   // Rate Limit / Quota Exceeded (429)
@@ -227,7 +322,7 @@ export function translateFallbackReason(err) {
     const retryAfter =
       err.responseHeaders?.get?.('retry-after') || err.headers?.['retry-after'];
     const extra = retryAfter ? ` (إعادة المحاولة بعد ${retryAfter} ثانية)` : '';
-    return `تم تجاوز حد الكوتة المسموح لسيرفر جوجل (Rate Limit 429)${extra}، تم التحويل تلقائياً إلى Groq.`;
+    return `تم تجاوز حد الكوتة المسموح لـ ${failedProvider} (Rate Limit 429)${extra}، تم التحويل تلقائياً إلى ${targetLabel}.`;
   }
 
   // Overloaded / Service Unavailable (503)
@@ -238,7 +333,7 @@ export function translateFallbackReason(err) {
     msg.includes('high demand') ||
     msg.includes('unavailable')
   ) {
-    return 'سيرفر جوجل مزدحم حالياً (503 Service Unavailable)، تم التحويل تلقائياً إلى Groq.';
+    return `سيرفر ${failedProvider} مزدحم حالياً (503 Service Unavailable)، تم التحويل تلقائياً إلى ${targetLabel}.`;
   }
 
   // Auth / Key Invalid (400 / 401 / 403)
@@ -252,10 +347,10 @@ export function translateFallbackReason(err) {
     msg.includes('key not valid') ||
     msg.includes('permission')
   ) {
-    return 'مفتاح Google غير صالح أو غير مصرح به، تم التحويل تلقائياً إلى Groq.';
+    return `مفتاح ${failedProvider} غير صالح أو غير مصرح به، تم التحويل تلقائياً إلى ${targetLabel}.`;
   }
 
-  return `حدث خطأ في خادم جوجل (${err.message || status})، تم التحويل تلقائياً إلى Groq.`;
+  return `حدث خطأ في خادم ${failedProvider} (${err.message || status})، تم التحويل تلقائياً إلى ${targetLabel}.`;
 }
 
 function getModelInstance(modelName, provider, options = {}) {
@@ -278,42 +373,64 @@ function getModelInstance(modelName, provider, options = {}) {
   throw new Error(`مزود غير مدعوم: ${provider}`);
 }
 
+export function getProviderForModel(modelName) {
+  if (!modelName) return 'google';
+  if (modelName.startsWith('openrouter/')) return 'openrouter';
+  if (
+    modelName.startsWith('openai/') ||
+    modelName.includes('gpt') ||
+    modelName.includes('llama') ||
+    modelName.includes('oss')
+  ) {
+    return 'groq';
+  }
+  return 'google';
+}
+
+export function buildCloudLadder(options = {}) {
+  const groqKey = getGroqApiKey(options.groqApiKeyOverride);
+  const googleKey = getGoogleApiKey(options.googleApiKeyOverride);
+  const timeoutMs = options.timeoutMs || DEFAULT_ATTEMPT_TIMEOUT_MS;
+
+  const groqModels = groqKey
+    ? [
+        { modelName: 'openai/gpt-oss-120b', provider: 'groq', timeoutMs },
+        { modelName: 'llama-3.1-8b-instant', provider: 'groq', timeoutMs },
+      ]
+    : [];
+
+  const googleModels = googleKey
+    ? [
+        { modelName: 'gemini-flash-lite-latest', provider: 'google', timeoutMs },
+        { modelName: 'gemini-3.1-flash-lite', provider: 'google', timeoutMs },
+      ]
+    : [];
+
+  let ordered = [];
+  if (options.multimodalOnly) {
+    ordered = [...googleModels];
+  } else if (options.primaryModel) {
+    const pProvider = getProviderForModel(options.primaryModel);
+    const primaryEntry = { modelName: options.primaryModel, provider: pProvider, timeoutMs };
+    const rest = [...groqModels, ...googleModels].filter(
+      (c) => c.modelName !== options.primaryModel
+    );
+    ordered = [primaryEntry, ...rest];
+  } else if (options.preferGoogle) {
+    ordered = [...googleModels, ...groqModels];
+  } else {
+    ordered = [...groqModels, ...googleModels];
+  }
+
+  const healthy = ordered.filter((c) => !isModelCircuitOpen(c.modelName));
+  return healthy.length > 0 ? healthy : ordered;
+}
+
 /**
- * Universal Fault-Tolerant Execution Kernel with Instant Failover
+ * Universal Fault-Tolerant Execution Kernel with Instant Failover & Circuit Breaker
  */
 export async function executeWithFallback(operationFn, options = {}) {
-  const primaryModel = options.primaryModel || 'gemini-3.1-flash-lite';
-  const fallbackModel = 'openai/gpt-oss-120b';
-  const openRouterKey = (process.env.OPENROUTER_API_KEY || '').trim();
-
-  const primaryTimeout = options.timeoutMs || (primaryModel === 'gemma-4-31b-it' ? 12000 : 6000);
-
-  const getProviderForModel = (m) => {
-    if (m.startsWith('openrouter/')) return 'openrouter';
-    if (m.startsWith('openai/') || m.includes('gpt') || m.includes('llama') || m.includes('oss')) return 'groq';
-    return 'google';
-  };
-
-  const primaryProvider = getProviderForModel(primaryModel);
-  const groqKey = getGroqApiKey(options.groqApiKeyOverride);
-  const googleFallbacks = ['gemini-flash-lite-latest', 'gemini-3-flash-preview', 'gemma-4-31b-it']
-    .filter((m) => m !== primaryModel)
-    .map((m) => ({
-      modelName: m,
-      provider: 'google',
-      timeoutMs: Math.max(primaryTimeout, 15000),
-    }));
-
-  const candidates = [
-    { modelName: primaryModel, provider: primaryProvider, timeoutMs: primaryTimeout },
-    ...googleFallbacks,
-    ...(groqKey && !options.multimodalOnly && primaryModel !== fallbackModel
-      ? [{ modelName: fallbackModel, provider: 'groq', timeoutMs: 15000 }]
-      : []),
-    ...(openRouterKey && !options.multimodalOnly
-      ? [{ modelName: 'openrouter/free', provider: 'openrouter', timeoutMs: 15000 }]
-      : []),
-  ];
+  const candidates = buildCloudLadder(options);
 
   let fallbackTriggered = false;
   let fallbackReason = null;
@@ -322,7 +439,7 @@ export async function executeWithFallback(operationFn, options = {}) {
   for (let i = 0; i < candidates.length; i++) {
     const candidate = candidates[i];
     const isFallback = i > 0;
-    const timeoutMs = candidate.timeoutMs || options.timeoutMs || 6000;
+    const timeoutMs = candidate.timeoutMs || options.timeoutMs || DEFAULT_ATTEMPT_TIMEOUT_MS;
     const t0 = Date.now();
 
     try {
@@ -339,6 +456,7 @@ export async function executeWithFallback(operationFn, options = {}) {
       });
 
       const latencyMs = Date.now() - t0;
+      recordModelSuccess(candidate.modelName);
       quotaTracker.recordRequest(candidate.modelName);
 
       const meta = {
@@ -359,37 +477,29 @@ export async function executeWithFallback(operationFn, options = {}) {
     } catch (err) {
       lastError = err;
       quotaTracker.recordFailure(candidate.modelName);
-
-      // Only wait & retry on 429 when we are on the LAST candidate (so primary 429 fails over to Groq in 0ms!)
-      const isLastCandidate = i === candidates.length - 1;
-      const isRateLimit = err.statusCode === 429 || err.status === 429 || /429|rate limit/i.test(err.message || '');
-      candidate._retryCount = candidate._retryCount || 0;
-      if (isLastCandidate && isRateLimit && candidate._retryCount < 1) {
-        const headerRetry = Number(err.responseHeaders?.get?.('retry-after') || err.headers?.['retry-after'] || 0);
-        const msgMatch = (err.message || '').match(/try(?:ing)? again in\s+([\d.]+)s|retry in\s+([\d.]+)s/i);
-        const parsedFromMsg = msgMatch ? Math.ceil(Number(msgMatch[1] || msgMatch[2])) : 0;
-        const parsedMs = (headerRetry || parsedFromMsg || 3) * 1000;
-        const retryMs = Math.min(Math.max(parsedMs, 1000), 5000);
-        console.warn(`[llmClient] ⏳ Rate limit on final candidate (${candidate.modelName}). Waiting ${retryMs}ms before single retry (1/1)...`);
-        await new Promise((r) => setTimeout(r, retryMs));
-        candidate._retryCount += 1;
-        i--;
-        continue;
-      }
+      recordModelFailure(candidate.modelName, err);
 
       if (i < candidates.length - 1) {
+        const nextCandidate = candidates[i + 1];
         fallbackTriggered = true;
-        fallbackReason = translateFallbackReason(err);
+        fallbackReason = translateFallbackReason(
+          err,
+          candidate.provider,
+          nextCandidate.provider,
+          nextCandidate.modelName
+        );
         console.warn(
-          `[llmClient] ⚠️ فشل الموديل الأساسي (${candidate.modelName}): ${err.message}\n` +
+          `[llmClient] ⚠️ فشل ${candidate.provider} (${candidate.modelName}): ${err.message}\n` +
           `   ↪ سبب التحويل: ${fallbackReason}\n` +
-          `   ↪ الانتقال الفوري إلى الموديل الاحتياطي: ${candidates[i + 1].modelName}`
+          `   ↪ الانتقال الفوري إلى: ${nextCandidate.provider} (${nextCandidate.modelName})`
         );
 
         broadcastQuotaUpdate({
           type: 'ai_fallback_triggered',
           failedModel: candidate.modelName,
-          nextModel: candidates[i + 1].modelName,
+          failedProvider: candidate.provider,
+          nextModel: nextCandidate.modelName,
+          nextProvider: nextCandidate.provider,
           reason: fallbackReason,
         });
 

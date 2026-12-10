@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import XLSX from "xlsx";
-import { logRequestTelemetry, getAuditReport } from "../ai/memoryStore.js";
+import { getDb, logRequestTelemetry, getAuditReport } from "../ai/memoryStore.js";
 import { generateAuditExcelReport } from "../ai/auditReport.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -79,6 +79,10 @@ async function main() {
   const errorRows = XLSX.utils.sheet_to_json(wb.Sheets["Errors_And_Unclear"]);
   const unclearRow = errorRows.find((r) => r.session_id === testSession && r.status === "unclear");
   assert.ok(unclearRow, "Unclear speech row should appear in Errors_And_Unclear");
+
+  // 4) Clean up dummy test rows
+  const db = getDb();
+  db.prepare("DELETE FROM request_logs WHERE session_id LIKE 'test-p2-%'").run();
 
   console.log("PASS: P2-0 telemetry, getAuditReport, and 4-sheet Excel export verified.");
   process.exit(0);

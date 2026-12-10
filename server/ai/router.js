@@ -67,7 +67,7 @@ export const routeOutputSchema = z.object({
   directCall: z
     .object({
       tool: z.string().describe('اسم الأداة المباشرة للتنفيذ الفوري بدون LLM ثانٍ'),
-      args: z.record(z.any()).optional().describe('معاملات الأداة'),
+      args: z.array(z.object({ key: z.string(), value: z.string() })).optional().describe('معاملات الأداة'),
     })
     .optional()
     .describe('استخدمه فقط للمهام البسيطة الواضحة التي تنفذ بأداة واحدة مباشرة'),

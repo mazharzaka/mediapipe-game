@@ -824,10 +824,35 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
     }
   }
 
+  // Time & Date FastPath (0 tokens)
+  if (
+    /^(?:هي |هو )?(?:الساعه كام|الساعة كام|كام الساعه|كام الساعة|الوقت كام|الوقت الحالي|التاريخ النهارده|تاريخ النهارده|النهارده كام|النهارده ايه)(?:\s+دلوقتي)?$/i.test(
+      rawNorm
+    )
+  ) {
+    const now = new Date();
+    const timeStr = now.toLocaleTimeString("ar-EG", {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    });
+    const dateStr = now.toLocaleDateString("ar-EG", {
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
+    return {
+      type: "time_date",
+      tokensUsed: 0,
+      reply: `الساعة دلوقتي ${timeStr}، والنهاردة ${dateStr}.`,
+    };
+  }
+
   // Audit Report FastPath (0 tokens)
   if (
     /^(?:طلعلي |اعرضلي |هاتلي |افتحلي |عايز )?(?:تقرير الاداء|تقرير الأداء|تقرير التوكنز|تقرير المراقبه|تقرير المراقبة|audit report)$/i.test(
-      norm
+      rawNorm
     )
   ) {
     return {

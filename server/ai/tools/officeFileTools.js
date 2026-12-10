@@ -35,6 +35,126 @@ function editDistance(a, b) {
   return dp[s.length][t.length];
 }
 
+export function normalizeSearchText(text) {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[أإآ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/ى/g, 'ي')
+    .replace(/[\u064B-\u065F]/g, '')
+    .replace(/[._-]+/g, ' ')
+    .trim();
+}
+
+export function tokenizeSearchText(text) {
+  return normalizeSearchText(text)
+    .split(/\s+/)
+    .filter((t) => t.length > 0);
+}
+
+function tokenMatchScore(queryTokens, candidateName) {
+  if (!queryTokens.length) return 0;
+  const candNorm = normalizeSearchText(candidateName.replace(/\.[^.]+$/, ''));
+  const candTokens = candNorm.split(/\s+/).filter(Boolean);
+  let matched = 0;
+
+  for (const qt of queryTokens) {
+    const exact = candTokens.some((ct) => ct === qt || ct.includes(qt) || qt.includes(ct));
+    if (exact) {
+      matched += 1;
+      continue;
+    }
+    // Handle Arabic plural/singular stem overlap (e.g. مطعم vs مطاعم)
+    if (qt.length >= 3) {
+      const prefix = qt.slice(0, 2);
+      const suffix = qt.slice(-1);
+      if (candTokens.some((ct) => ct.length >= 3 && ct.startsWith(prefix) && ct.endsWith(suffix))) {
+        matched += 0.85;
+      }
+    }
+  }
+  return matched / queryTokens.length;
+}
+
+/**
+ * Return all existing Desktop, Downloads, and/or Documents directories on Windows,
+ * including OneDrive and any OneDrive* folders inside os.homedir().
+ * @param {'all' | 'desktop' | 'downloads' | 'documents'} [scope='all']
+ * @returns {string[]}
+ */
+export function getDesktopAndDownloadDirs(scope = 'all') {
+  const home = os.homedir();
+  const candidates = [];
+  const includeDesktop = scope === 'all' || scope === 'desktop';
+  const includeDownloads = scope === 'all' || scope === 'downloads';
+  const includeDocuments = scope === 'all' || scope === 'documents';
+
+  if (includeDesktop) {
+    candidates.push(path.join(home, 'Desktop'));
+    candidates.push(path.join(home, 'OneDrive', 'Desktop'));
+  }
+  if (includeDownloads) {
+    candidates.push(path.join(home, 'Downloads'));
+    candidates.push(path.join(home, 'OneDrive', 'Downloads'));
+  }
+  if (includeDocuments) {
+    candidates.push(path.join(home, 'Documents'));
+    candidates.push(path.join(home, 'OneDrive', 'Documents'));
+  }
+
+  try {
+    const homeEntries = fs.readdirSync(home, { withFileTypes: true });
+    for (const ent of homeEntries) {
+      if (!ent.isDirectory()) continue;
+      if (/^OneDrive/i.test(ent.name)) {
+        if (includeDesktop) candidates.push(path.join(home, ent.name, 'Desktop'));
+        if (includeDownloads) candidates.push(path.join(home, ent.name, 'Downloads'));
+        if (includeDocuments) candidates.push(path.join(home, ent.name, 'Documents'));
+      }
+    }
+  } catch (_) {}
+
+  const seen = new Set();
+  const result = [];
+  for (const dir of candidates) {
+    const resolved = path.resolve(dir);
+    const key = resolved.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (fs.existsSync(resolved)) {
+      result.push(resolved);
+    }
+  }
+  return result;
+}
+
+/**
+ * Find the best token-matched file across Desktop and Downloads (or custom dirs)
+ * regardless of word order or Arabic alef hamza (أ/إ/ا).
+ */
+export function findBestTokenMatch(targetName, customDirs = null) {
+  const dirs = customDirs || getDesktopAndDownloadDirs('all');
+  const queryTokens = tokenizeSearchText(targetName);
+  if (!queryTokens.length) return null;
+
+  let best = null;
+  for (const dir of dirs) {
+    if (!dir || !fs.existsSync(dir)) continue;
+    try {
+      const entries = fs.readdirSync(dir);
+      for (const name of entries) {
+        const score = tokenMatchScore(queryTokens, name);
+        if (score >= 0.75 && (!best || score > best.score)) {
+          best = { path: path.join(dir, name), name, score };
+        }
+      }
+    } catch {
+      // ignore unreadable dir
+    }
+  }
+  return best;
+}
+
 /**
  * Find up to `limit` closest matching filenames in a directory (falling back to Desktop).
  */
@@ -247,9 +367,19 @@ export const fileOperation = tool({
       });
     }
 
-    const resolvedPath = resolveDesktopOrPath(target);
+    let resolvedPath = resolveDesktopOrPath(target);
 
     if (action === 'open') {
+      if (!fs.existsSync(resolvedPath)) {
+        const tokenMatch = findBestTokenMatch(target, [
+          path.dirname(resolvedPath),
+          path.join(os.homedir(), 'Desktop'),
+          path.join(os.homedir(), 'Downloads'),
+        ]);
+        if (tokenMatch) {
+          resolvedPath = tokenMatch.path;
+        }
+      }
       if (!fs.existsSync(resolvedPath)) {
         const closest = findClosestFiles(path.basename(resolvedPath), path.dirname(resolvedPath), 3);
         const hint = closest.length > 0

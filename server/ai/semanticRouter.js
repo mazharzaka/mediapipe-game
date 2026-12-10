@@ -55,7 +55,7 @@ export const TOOL_BOXES = {
   system_cli: {
     description:
       "Windows OS applications launcher and closer, system health metrics (RAM, CPU, uptime), listing or killing running processes, checking network ports, and terminal commands.",
-    tools: ["openApplication", "closeTarget", "getSystemStatus", "listOrKillProcess", "runTerminalCommand"],
+    tools: ["openApplication", "closeTarget", "getSystemStatus", "listOrKillProcess", "runTerminalCommand", "controlMediaPlayback"],
     keywords: [
       "جهاز", "مهنج", "بطيء", "رامات", "رام", "معالج", "بروسيسور", "حاله",
       "برنامج", "تطبيق", "تيرمنال", "بورت", "port", "عمليه", "بروسيس", "اقفل برنامج",
@@ -75,7 +75,7 @@ export const TOOL_BOXES = {
   file_office: {
     description:
       "File system operations on Desktop/Documents (list, create folder, open file/folder, close active open file window when finished, delete file with confirmation) and Excel spreadsheet editing.",
-    tools: ["fileOperation", "updateExcelCell", "closeTarget"],
+    tools: ["fileOperation", "updateExcelCell", "searchDocumentContent", "closeTarget"],
     keywords: [
       "ملف", "ملفات", "فولدر", "مجلد", "امسح", "احذف", "حذف", "انشئ", "اعمل",
       "ديسكتوب", "سطح المكتب", "مستندات", "documents", "اكسيل", "إكسيل", "شيت",
@@ -376,7 +376,25 @@ function pickToolObjects(toolNames, availableTools) {
  * or expands to Top-4 tools with complexity='composite' and maxSteps=5 for composite commands,
  * using gemini-embedding-001 + cached local vectors, with automatic keyword fallback.
  */
-export async function routeSemantic(query, availableTools = null, topK = null) {
+const PRONOUN_SHORT_CMD_RE = /^(?:شغله|شغلها|افتحه|افتحها|رجعه|رجعها|اقفله|اقفلها|كمله|كملها|وقفه|وقفها)(?:\s+(?:تاني|دلوقتي|لو سمحت))?$/i;
+const AUDIO_CONTEXT_RE = /(?:اكتم|كتم|ميوت|mute|وطي|علي|صوت|volume|audio|سماعه|سماعة)/i;
+
+function extractLastHistoryText(recentHistory = []) {
+  if (!Array.isArray(recentHistory) || recentHistory.length === 0) return "";
+  for (let i = recentHistory.length - 1; i >= 0; i--) {
+    const item = recentHistory[i];
+    if (typeof item === "string" && item.trim()) return item.trim();
+    if (item && typeof item.content === "string" && item.content.trim()) {
+      return item.content.trim();
+    }
+    if (item && typeof item.text === "string" && item.text.trim()) {
+      return item.text.trim();
+    }
+  }
+  return "";
+}
+
+export async function routeSemantic(query, availableTools = null, topK = null, recentHistory = []) {
   const start = performance.now();
   const cleanQuery = String(query || "").trim();
   const isComposite = isCompositeCommand(cleanQuery);
@@ -393,6 +411,28 @@ export async function routeSemantic(query, availableTools = null, topK = null) {
 
   if (!cleanQuery) {
     return keywordFallbackRoute("", availableTools, effectiveTopK);
+  }
+
+  // Context-aware override for short pronoun commands (e.g. "شغله", "افتحه", "رجعه", "اقفله")
+  const normShort = normalizeArabicText(cleanQuery);
+  if (PRONOUN_SHORT_CMD_RE.test(normShort)) {
+    const prevText = normalizeArabicText(extractLastHistoryText(recentHistory));
+    if (prevText && AUDIO_CONTEXT_RE.test(prevText)) {
+      const targetTools = ["controlMediaPlayback", "runTerminalCommand", "openApplication"].filter(
+        (t) => !availableTools || Object.prototype.hasOwnProperty.call(availableTools, t)
+      );
+      return {
+        topBoxes: [{ box: "system_cli", score: 0.99, tools: targetTools }],
+        topToolNames: targetTools,
+        tools: pickToolObjects(targetTools, availableTools),
+        primaryDomain: "system_cli",
+        isComposite: false,
+        complexity: "simple",
+        maxSteps: 1,
+        method: "context_override",
+        latencyMs: Math.round((performance.now() - start) * 100) / 100,
+      };
+    }
   }
 
   try {

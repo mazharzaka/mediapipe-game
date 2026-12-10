@@ -294,7 +294,12 @@ export function setupSocketHandler(io) {
       }
 
       // 0. Zero-Token Fast Path (User Aliases + Active State + Static Media/OS commands)
-      const fastPathMatch = matchZeroTokenFastPath(prompt, { sessionId: socket.id });
+      let fastPathMatch = null;
+      try {
+        fastPathMatch = matchZeroTokenFastPath(prompt, { sessionId: socket.id });
+      } catch (fastPathErr) {
+        console.error("[Zero-Token Fast Path Error]:", fastPathErr?.message || fastPathErr);
+      }
       if (fastPathMatch) {
         console.log(
           `[Zero-Token Fast Path] Matched "${prompt}" -> ${fastPathMatch.type}:${fastPathMatch.action || fastPathMatch.alias || ""}`,

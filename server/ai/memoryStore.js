@@ -64,6 +64,7 @@ export function getDb() {
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA synchronous = NORMAL;");
   db.exec("PRAGMA busy_timeout = 3000;");
+  db.exec("PRAGMA foreign_keys = ON;");
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS messages (
@@ -117,6 +118,27 @@ export function getDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_request_logs_created_at ON request_logs(created_at);
     CREATE INDEX IF NOT EXISTS idx_request_logs_status ON request_logs(status);
+
+    CREATE TABLE IF NOT EXISTS indexed_documents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      file_path TEXT UNIQUE NOT NULL,
+      file_name TEXT NOT NULL,
+      file_type TEXT,
+      mtime_ms INTEGER,
+      chunk_count INTEGER DEFAULT 0,
+      indexed_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS document_chunks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      doc_id INTEGER NOT NULL,
+      chunk_index INTEGER NOT NULL,
+      context_header TEXT,
+      chunk_text TEXT NOT NULL,
+      embedding_json TEXT NOT NULL,
+      FOREIGN KEY(doc_id) REFERENCES indexed_documents(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_document_chunks_doc_id ON document_chunks(doc_id);
   `);
 
   // Safe migration check in case an older messages table lacked is_compacted
@@ -912,4 +934,117 @@ export function getAuditReport({ days = 7 } = {}) {
     summary,
     logs: rows,
   };
+}
+
+/**
+ * Upsert an indexed document and replace its chunks atomically.
+ */
+export function upsertIndexedDocument({ filePath, fileName, fileType, mtimeMs, chunks = [] }) {
+  const db = getDb();
+  const absPath = path.resolve(String(filePath));
+  const safeMtime = Math.round(Number(mtimeMs) || 0);
+  const chunkCount = Array.isArray(chunks) ? chunks.length : 0;
+
+  db.exec("BEGIN TRANSACTION;");
+  try {
+    const existing = db
+      .prepare("SELECT id FROM indexed_documents WHERE file_path = ?")
+      .get(absPath);
+
+    let docId;
+    if (existing) {
+      docId = existing.id;
+      db.prepare("DELETE FROM document_chunks WHERE doc_id = ?").run(docId);
+      db.prepare(
+        `UPDATE indexed_documents
+         SET file_name = ?, file_type = ?, mtime_ms = ?, chunk_count = ?, indexed_at = CURRENT_TIMESTAMP
+         WHERE id = ?`
+      ).run(fileName, fileType || null, safeMtime, chunkCount, docId);
+    } else {
+      const res = db
+        .prepare(
+          `INSERT INTO indexed_documents (file_path, file_name, file_type, mtime_ms, chunk_count)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+        .run(absPath, fileName, fileType || null, safeMtime, chunkCount);
+      docId = Number(res.lastInsertRowid);
+    }
+
+    const insertChunk = db.prepare(
+      `INSERT INTO document_chunks (doc_id, chunk_index, context_header, chunk_text, embedding_json)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+    for (let i = 0; i < chunkCount; i++) {
+      const ch = chunks[i];
+      insertChunk.run(
+        docId,
+        ch.chunkIndex ?? i,
+        ch.contextHeader || null,
+        ch.chunkText || "",
+        JSON.stringify(ch.embedding || [])
+      );
+    }
+
+    db.exec("COMMIT;");
+    return docId;
+  } catch (err) {
+    db.exec("ROLLBACK;");
+    throw err;
+  }
+}
+
+export function getIndexedDocumentByPath(filePath) {
+  const db = getDb();
+  const absPath = path.resolve(String(filePath));
+  return db.prepare("SELECT * FROM indexed_documents WHERE file_path = ?").get(absPath) || null;
+}
+
+export function listIndexedDocuments() {
+  const db = getDb();
+  return db
+    .prepare("SELECT * FROM indexed_documents ORDER BY indexed_at DESC, id DESC")
+    .all();
+}
+
+export function deleteIndexedDocumentByPath(filePath) {
+  const db = getDb();
+  const absPath = path.resolve(String(filePath));
+  return db.prepare("DELETE FROM indexed_documents WHERE file_path = ?").run(absPath);
+}
+
+export function getAllDocumentChunks(filePath = null) {
+  const db = getDb();
+  const rows = filePath
+    ? db
+        .prepare(
+          `SELECT c.id, c.doc_id, c.chunk_index, c.context_header, c.chunk_text, c.embedding_json,
+                  d.file_path, d.file_name, d.file_type
+           FROM document_chunks c
+           JOIN indexed_documents d ON d.id = c.doc_id
+           WHERE d.file_path = ?
+           ORDER BY c.chunk_index ASC`
+        )
+        .all(path.resolve(String(filePath)))
+    : db
+        .prepare(
+          `SELECT c.id, c.doc_id, c.chunk_index, c.context_header, c.chunk_text, c.embedding_json,
+                  d.file_path, d.file_name, d.file_type
+           FROM document_chunks c
+           JOIN indexed_documents d ON d.id = c.doc_id
+           ORDER BY d.id DESC, c.chunk_index ASC`
+        )
+        .all();
+
+  return rows.map((r) => {
+    let embedding = [];
+    try {
+      embedding = JSON.parse(r.embedding_json || "[]");
+    } catch (_) {
+      embedding = [];
+    }
+    return {
+      ...r,
+      embedding,
+    };
+  });
 }
