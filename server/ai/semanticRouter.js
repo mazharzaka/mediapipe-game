@@ -13,122 +13,80 @@ export const EMBEDDING_MODEL_ID = "gemini-embedding-001";
 export const TOOL_VECTORS_PATH = path.resolve(__dirname, "../data/tool-vectors.json");
 
 /**
- * 6 Tool Boxes with technical descriptions and 6-8 realistic Egyptian Arabic (ar-EG) examples.
+ * 3 Core Tool Boxes (ZAZA architecture v2): system_power, media_control, app_launcher.
+ * Placeholders reserved for future: screen_workspace, filesystem_mcp.
+ * Old tool files remain on disk but are disconnected from TOOL_BOXES.
  */
 export const TOOL_BOXES = {
-  browser: {
+  system_power: {
     description:
-      "Web browser navigation, Google search queries, opening websites/URLs, and managing browser tabs (switch, close, reload, new tab).",
-    tools: ["openBrowserUrl", "browserTabAction"],
+      "Windows system power and status: lock screen (fast-path), sleep, restart, shutdown (HITL confirmation), open Task Manager, and inline system stats (RAM/CPU/battery).",
+    tools: ["systemPower"],
     keywords: [
-      "جوجل", "google", "ابحث", "بحث", "دور", "سعر", "موقع", "لينك", "رابط",
-      "متصفح", "كروم", "تاب", "تبويب", "صفحه", "اخبار", "الطقس", "تخفي", "incognito",
+      "لوك", "اقفل الشاشة", "سكون", "ريستارت", "إعادة تشغيل", "إطفاء", "أطفي", "أطفئ",
+      "الشاشة", "الجهاز", "التاسك مانجر", "مدير المهام", "الرامات", "الرام", "المعالج",
+      "البطارية", "النسبة", "حالة الجهاز", "كام",
     ],
     examples: [
-      { text: "سعر الدولار كام من على جوجل", tool: "openBrowserUrl" },
-      { text: "ابحث في جوجل عن أخبار الطقس النهاردة", tool: "openBrowserUrl" },
-      { text: "دور على نتيجة ماتش الأهلي على جوجل", tool: "openBrowserUrl" },
-      { text: "افتح موقع أمازون في وضع التخفي", tool: "openBrowserUrl" },
-      { text: "اقفل التاب المفتوح ده دلوقتي", tool: "browserTabAction" },
-      { text: "هاتلي تاب يوتيوب المفتوح في المتصفح", tool: "browserTabAction" },
-      { text: "اعمل ريفريش للصفحة المفتوحة", tool: "browserTabAction" },
+      { text: "لوك الشاشة", tool: "systemPower" },
+      { text: "اقفل الشاشة دلوقتي", tool: "systemPower" },
+      { text: "أدخل الجهاز وضع السكون", tool: "systemPower" },
+      { text: "متأكد أعمل ريستارت؟", tool: "systemPower" },
+      { text: "أطفي الجهاز بعد ما أوافق", tool: "systemPower" },
+      { text: "افتح التاسك مانجر", tool: "systemPower" },
+      { text: "الرامات عاملة كام", tool: "systemPower" },
+      { text: "البطارية كام نسبة", tool: "systemPower" },
     ],
   },
-  youtube: {
+  media_control: {
     description:
-      "Searching and playing YouTube videos, music, matches, and controlling media playback (play, pause, next, volume up/down, mute).",
-    tools: ["playYoutubeVideo", "controlMediaPlayback"],
+      "Media playback and volume control: volume up/down, set exact %, mute/unmute, play/pause, fullscreen toggle, next/prev track.",
+    tools: ["mediaControl"],
     keywords: [
-      "يوتيوب", "youtube", "فيديو", "حلقات", "حلقه", "ماتش", "ملخص", "اغنيه",
-      "موسيقى", "قران", "صوت", "علي", "وطي", "ميوت", "اكتم", "وقف", "كمل", "التالي",
+      "الصوت", "رفع الصوت", "خفض الصوت", "نصيحة", "النسبة", "كتم", "إيقاف الكتم",
+      "تشغيل", "إيقاف مؤقت", "ملء الشاشة", "تكبير الشاشة", "التالي", "السابق",
+      "اللي بعده", "اللي قبله",
     ],
     examples: [
-      { text: "شغل لي حلقات ابو عربي على اليوتيوب", tool: "playYoutubeVideo" },
-      { text: "شغل ملخص ماتش برشلونة واتلتيكو مدريد على اليوتيوب", tool: "playYoutubeVideo" },
-      { text: "هات أغنية عمرو دياب الجديدة على يوتيوب", tool: "playYoutubeVideo" },
-      { text: "دور على كورس برمجة بايثون على اليوتيوب", tool: "playYoutubeVideo" },
-      { text: "علي الصوت شوية لو سمحت", tool: "controlMediaPlayback" },
-      { text: "وطي الصوت خالص", tool: "controlMediaPlayback" },
-      { text: "وقف الفيديو اللي شغال دلوقتي", tool: "controlMediaPlayback" },
+      { text: "ارفع الصوت شوية", tool: "mediaControl" },
+      { text: "خلي الصوت 50%", tool: "mediaControl" },
+      { text: "اكتم الصوت", tool: "mediaControl" },
+      { text: "وقف التشغيل", tool: "mediaControl" },
+      { text: "أشغل الفيديو", tool: "mediaControl" },
+      { text: "أكبر الشاشة", tool: "mediaControl" },
+      { text: "الشغل اللي بعده", tool: "mediaControl" },
     ],
   },
-  system_cli: {
+  app_launcher: {
     description:
-      "Windows OS applications launcher and closer, system health metrics (RAM, CPU, uptime), listing or killing running processes, checking network ports, and terminal commands.",
-    tools: ["openApplication", "closeTarget", "getSystemStatus", "listOrKillProcess", "runTerminalCommand", "controlMediaPlayback"],
+      "Launch and close applications: open app by name/alias, close app, close browser tab, play YouTube, open URL.",
+    tools: ["appLauncher"],
     keywords: [
-      "جهاز", "مهنج", "بطيء", "رامات", "رام", "معالج", "بروسيسور", "حاله",
-      "برنامج", "تطبيق", "تيرمنال", "بورت", "port", "عمليه", "بروسيس", "اقفل برنامج",
-      "tasklist", "cpu", "ram", "في اس كود", "cmd", "امر", "حاسبه", "نوتباد",
+      "افتح", "برنامج", "تطبيق", "في اس كود", "كروم", "آلة حاسبة", "تيرمنال",
+      "أغلق", "أقفل", "التطبيق", "تاب الكروم", "تاجة", "يوتيوب", "رابط", "موقع",
+      "افتح يوتيوب", "ابحث في يوتيوب",
     ],
     examples: [
-      { text: "الجهاز مهنج شوفلي الرامات", tool: "getSystemStatus" },
-      { text: "حالة الجهاز والرامات والمعالج ايه دلوقتي", tool: "getSystemStatus" },
-      { text: "افتح برنامج في اس كود على المشروع", tool: "openApplication" },
-      { text: "اقفل الآلة الحاسبة", tool: "closeTarget" },
-      { text: "اقفل برنامج النوتباد المفتوح", tool: "closeTarget" },
-      { text: "ايه البرامج اللي شغالة وواكلة الرامات", tool: "listOrKillProcess" },
-      { text: "شوف بورت 3000 شغال عليه ايه", tool: "listOrKillProcess" },
-      { text: "نفذ أمر node -v في التيرمنال", tool: "runTerminalCommand" },
+      { text: "افتح في اس كود", tool: "appLauncher" },
+      { text: "أغلق الآلة الحاسبة", tool: "appLauncher" },
+      { text: "أقفل تاب الكروم", tool: "appLauncher" },
+      { text: "شغل لي فيديو طبخ على يوتيوب", tool: "appLauncher" },
+      { text: "افتح رابط جوجل", tool: "appLauncher" },
+      { text: "افتح المبيعات", tool: "appLauncher" },
     ],
   },
-  file_office: {
-    description:
-      "File system operations on Desktop/Documents (list, create folder, open file/folder, close active open file window when finished, delete file with confirmation) and Excel spreadsheet editing.",
-    tools: ["fileOperation", "updateExcelCell", "searchDocumentContent", "closeTarget"],
-    keywords: [
-      "ملف", "ملفات", "فولدر", "مجلد", "امسح", "احذف", "حذف", "انشئ", "اعمل",
-      "ديسكتوب", "سطح المكتب", "مستندات", "documents", "اكسيل", "إكسيل", "شيت",
-      "خليه", "excel", "xlsx", "csv", "txt", "pdf", "تيست", "خلصت", "خلاص", "اقفله", "اقفلها", "اقفل",
-    ],
-    examples: [
-      { text: "امسح ملف تيست", tool: "fileOperation" },
-      { text: "احذف ملف التقرير القديم من على الديسكتوب", tool: "fileOperation" },
-      { text: "اعرضلي الملفات الموجودة على سطح المكتب", tool: "fileOperation" },
-      { text: "اعمل فولدر جديد اسمه شغل على الديسكتوب", tool: "fileOperation" },
-      { text: "افتح ملف الفواتير اللي على الديسكتوب", tool: "fileOperation" },
-      { text: "خلاص انا خلصت", tool: "closeTarget" },
-      { text: "يلا يا ريس اقفل", tool: "closeTarget" },
-      { text: "اقفله دلوقتي", tool: "closeTarget" },
-      { text: "اقفل الملف المفتوح قدامي", tool: "closeTarget" },
-      { text: "عدل الخلية B2 في شيت الإكسيل وخليها 500", tool: "updateExcelCell" },
-      { text: "اعمل ملف إكسيل جديد للمصروفات", tool: "updateExcelCell" },
-    ],
+  // Reserved placeholders for future expansion (no tools registered yet)
+  screen_workspace: {
+    description: "Reserved for future screen workspace tools.",
+    tools: [],
+    keywords: [],
+    examples: [],
   },
-  power: {
-    description:
-      "Computer power management ONLY when the computer/device or screen is explicitly specified: lock screen, sleep mode, restart computer, shutdown computer, and cancel scheduled shutdown.",
-    tools: ["controlPower"],
-    keywords: [
-      "اقفل الجهاز", "اقفل الكمبيوتر", "اطفي الجهاز", "اطفي الكمبيوتر", "طفي الجهاز", "طفي الكمبيوتر",
-      "ريستارت", "اعاده تشغيل", "سكون", "سليب", "sleep", "shutdown", "restart", "لوك", "قفل الشاشه", "الغي القفل", "طاقه",
-    ],
-    examples: [
-      { text: "اقفل الجهاز خالص دلوقتي", tool: "controlPower" },
-      { text: "اقفل الكمبيوتر واطفيه", tool: "controlPower" },
-      { text: "اعمل ريستارت للكمبيوتر", tool: "controlPower" },
-      { text: "دخل الجهاز في وضع السكون سليب", tool: "controlPower" },
-      { text: "اقفل الشاشة لوك", tool: "controlPower" },
-      { text: "الغي إيقاف التشغيل المجدول", tool: "controlPower" },
-      { text: "اطفي الكمبيوتر بعد 5 دقايق", tool: "controlPower" },
-    ],
-  },
-  vision: {
-    description:
-      "Screen capture and visual analysis (reading text on screen, describing open windows, spatial UI questions) and Windows Magnifier zoom control.",
-    tools: ["captureAndAnalyzeScreen", "controlMagnifier"],
-    keywords: [
-      "شايف", "شاشه", "الشاشه", "قدامك", "بص", "اقرا", "صوره", "سكرين",
-      "مكبر", "زوم", "كبر", "صغر", "يمين", "شمال", "فوق", "تحت", "الخطا",
-    ],
-    examples: [
-      { text: "شايف ايه قدامك على الشاشة دلوقتي", tool: "captureAndAnalyzeScreen" },
-      { text: "اقرأ الكلام المكتوب في الشاشة قدامك", tool: "captureAndAnalyzeScreen" },
-      { text: "بص على الشاشة وقولي الخطأ فين", tool: "captureAndAnalyzeScreen" },
-      { text: "ايه أول فيديو على اليمين قدامك", tool: "captureAndAnalyzeScreen" },
-      { text: "كبر الشاشة بالمكبر عشان مش شايف", tool: "controlMagnifier" },
-      { text: "اقفل المكبر ورجع الشاشة طبيعي", tool: "controlMagnifier" },
-    ],
+  filesystem_mcp: {
+    description: "Reserved for future filesystem MCP tools.",
+    tools: [],
+    keywords: [],
+    examples: [],
   },
 };
 
@@ -283,7 +241,7 @@ export function keywordFallbackRoute(query, availableTools = null, topK = null) 
   const queryTokens = new Set(normQuery.split(/\s+/).filter((t) => t.length >= 2));
 
   const boxScores = Object.entries(TOOL_BOXES)
-    .filter(([boxId]) => boxId !== "power" || allowPowerBox)
+    .filter(([boxId]) => boxId !== "system_power" || allowPowerBox)
     .map(([boxId, box]) => {
     let score = 0;
     for (const kw of box.keywords) {
@@ -413,12 +371,31 @@ export async function routeSemantic(query, availableTools = null, topK = null, r
     return keywordFallbackRoute("", availableTools, effectiveTopK);
   }
 
+  // Zero-token fast-path for power actions: "لوك", "اقفل الشاشة" -> systemPower.lock (no LLM call)
+  const normQuery = normalizeArabicText(cleanQuery);
+  const ZERO_TOKEN_POWER_RE = /^(?:لوك|lock|اقفل\s*(?:الشاشة)?|قفل\s*(?:الشاشة)?)\s*$/i;
+  if (ZERO_TOKEN_POWER_RE.test(normQuery)) {
+    const lockTool = availableTools?.systemPower || (await (import('./tools/systemPowerTool.js'))).systemPower;
+    return {
+      topBoxes: [{ box: "system_power", score: 1.0, tools: ["systemPower"] }],
+      topToolNames: ["systemPower"],
+      tools: { systemPower: lockTool },
+      primaryDomain: "system_power",
+      isComposite: false,
+      complexity: "simple",
+      maxSteps: 1,
+      method: "zero-token-fastpath",
+      fastPathAction: "lock",
+      latencyMs: 0,
+    };
+  }
+
   // Context-aware override for short pronoun commands (e.g. "شغله", "افتحه", "رجعه", "اقفله")
   const normShort = normalizeArabicText(cleanQuery);
   if (PRONOUN_SHORT_CMD_RE.test(normShort)) {
     const prevText = normalizeArabicText(extractLastHistoryText(recentHistory));
     if (prevText && AUDIO_CONTEXT_RE.test(prevText)) {
-      const targetTools = ["controlMediaPlayback", "runTerminalCommand", "openApplication"].filter(
+      const targetTools = ["mediaControl", "systemPower", "appLauncher"].filter(
         (t) => !availableTools || Object.prototype.hasOwnProperty.call(availableTools, t)
       );
       return {
@@ -474,7 +451,7 @@ export async function routeSemantic(query, availableTools = null, topK = null, r
       normalizeArabicText(cleanQuery)
     );
     const rankedBoxes = Object.entries(TOOL_BOXES)
-      .filter(([boxId]) => boxId !== "power" || allowPowerBox)
+      .filter(([boxId]) => boxId !== "system_power" || allowPowerBox)
       .map(([boxId, box]) => {
         const sortedTools = [...box.tools].sort(
           (a, b) => (toolBestScore[b] || 0) - (toolBestScore[a] || 0)

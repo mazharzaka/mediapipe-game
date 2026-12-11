@@ -1,0 +1,77 @@
+{
+  "_comment": "تخصيص أسماء/apps مخصصة لـ ZAZA. يمكن إضافة أو تعديل أي مدخل aquí.",
+  "aliases": {
+    "المبيعات": {
+      "type": "executable",
+      "path": "C:\\Path\\To\\ERP.exe",
+      "label": "نظام المبيعات"
+    },
+    "الشغل": {
+      "type": "folder",
+      "path": "%USERPROFILE%\\Desktop\\العمل",
+      "label": "مجلد العمل"
+    },
+    "فوتوشوب": {
+      "type": "executable",
+      "path": "C:\\Program Files\\Adobe\\Adobe Photoshop\\Photoshop.exe",
+      "label": "أدوبي فوتوشوب"
+    },
+    "اليوتيوب": {
+      "type": "url",
+      "path": "https://www.youtube.com",
+      "label": "يوتيوب"
+    },
+    "جيميل": {
+      "type": "url",
+      "path": "https://mail.google.com",
+      "label": "جيميل"
+    }
+  },
+  "builtIn": {
+    "فول ستوديو كود": {
+      "type": "executable",
+      "path": "%LOCALAPPDATA%\\Programs\\Microsoft VS Code\\Code.exe",
+      "label": "VS Code"
+    },
+    "كروسور": {
+      "type": "executable",
+      "path": "%LOCALAPPDATA%\\Programs\\Cursor\\Cursor.exe",
+      "label": "Cursor IDE"
+    },
+    "كروم": {
+      "type": "executable",
+      "path": "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe",
+      "label": "Google Chrome"
+    },
+    "إيدج": {
+      "type": "executable",
+      "path": "%PROGRAMFILES%\\Microsoft\\Edge\\Application\\msedge.exe",
+      "label": "Microsoft Edge"
+    },
+    "التيرمنال": {
+      "type": "executable",
+      "path": "%WINDIR%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "label": "PowerShell Terminal"
+    },
+    "آلة حاسبة": {
+      "type": "executable",
+      "path": "%WINDIR%\\System32\\calc.exe",
+      "label": "Calculator"
+    },
+    "نوتباد": {
+      "type": "executable",
+      "path": "%WINDIR%\\System32\\notepad.exe",
+      "label": "Notepad"
+    },
+    "مدير المهام": {
+      "type": "executable",
+      "path": "%WINDIR%\\System32\\taskmgr.exe",
+      "label": "Task Manager"
+    },
+    "المستكشف": {
+      "type": "executable",
+      "path": "%WINDIR%\\explorer.exe",
+      "label": "File Explorer"
+    }
+  }
+}

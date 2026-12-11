@@ -45,6 +45,26 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', uptime: process.uptime() });
 });
 
+// Egyptian TTS endpoint (ar-EG-SalmaNeural by default, free via edge-tts-universal)
+app.post('/api/tts', async (req, res) => {
+  try {
+    const { text, voice = "ar-EG-SalmaNeural" } = req.body || {};
+    if (!text || typeof text !== 'string' || !text.trim()) {
+      return res.status(400).json({ error: 'Missing text' });
+    }
+    const audioBuffer = await synthesizeEgyptianSpeech(text, voice);
+    res.set({
+      'Content-Type': 'audio/mpeg',
+      'Content-Length': audioBuffer.length,
+      'Cache-Control': 'no-store',
+    });
+    res.send(audioBuffer);
+  } catch (err) {
+    console.error('[/api/tts Error]:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Egyptian Male TTS endpoint (ar-EG-ShakirNeural)
 app.post('/api/zaza/tts', async (req, res) => {
   try {

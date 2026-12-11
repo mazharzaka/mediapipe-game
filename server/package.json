@@ -26,6 +26,7 @@
     "@ai-sdk/openai": "^4.0.125",
     "@nut-tree/nut-js": "npm:@nut-tree-fork/nut-js@^4.2.6",
     "ai": "^7.0.179",
+    "clipboardy": "^5.3.2",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
     "edge-tts-universal": "^1.4.0",

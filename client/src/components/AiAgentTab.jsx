@@ -83,6 +83,7 @@ export default function AiAgentTab() {
   const [currentStreamText, setCurrentStreamText] = useState("");
   const [currentTools, setCurrentTools] = useState([]);
   const [pendingAction, setPendingAction] = useState(null);
+  const [isMuted, setIsMuted] = useState(false);
 
   // Voice Recognition & ZAKA Lounge Mode States
   const [isListening, setIsListening] = useState(false);
@@ -114,6 +115,8 @@ export default function AiAgentTab() {
   const wakeGreetingTimerRef = useRef(null);
   const micConstraintStreamRef = useRef(null);
   const speakReplyRef = useRef(null);
+  const speakEgyptianRef = useRef(null);
+  const currentAudioRef = useRef(null);
 
   const [socketStatus, setSocketStatus] = useState(socket.connected);
   const [showMagnifier, setShowMagnifier] = useState(false);
@@ -288,6 +291,93 @@ export default function AiAgentTab() {
   }, [messages, currentStreamText, isStreaming, pendingAction]);
 
   // Socket listeners for streaming AI responses & errors
+const speakEgyptian = useCallback(
+    async (text) => {
+      if (isMuted) return;
+      if (!text || typeof text !== "string" || !text.trim()) return;
+
+      const cleanText = String(text)
+        .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, " ")
+        .replace(/[✓✕⚠️⚡🛡️🎙️🔊🔉🔇⏯️⬇️⬆️🍿🌙🤖🎯]/g, " ")
+        .replace(/\*\*/g, " ")
+        .replace(/^#{1,6}\s/gm, " ")
+        .replace(/`([^`]*)`/g, "$1")
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!cleanText) return;
+
+      try {
+        if (currentAudioRef.current) {
+          currentAudioRef.current.pause();
+          currentAudioRef.current.src = "";
+          currentAudioRef.current = null;
+        }
+        window.speechSynthesis.cancel();
+      } catch (_) {}
+
+      const fallbackSpeak = () => {
+        if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+        const utterance = new SpeechSynthesisUtterance(cleanText);
+        utterance.lang = "ar-EG";
+        utterance.pitch = 1.0;
+        utterance.rate = 1.0;
+        const voices = window.speechSynthesis.getVoices() || [];
+        const selectedVoice =
+          voices.find((v) => /salma/i.test(v.name)) ||
+          voices.find((v) => /shakir/i.test(v.name)) ||
+          voices.find((v) => /ar-EG/i.test(v.lang || "")) ||
+          voices.find((v) => /^ar\b/i.test(v.lang || "")) ||
+          null;
+        if (selectedVoice) {
+          utterance.voice = selectedVoice;
+          utterance.lang = selectedVoice.lang || "ar-EG";
+        }
+        utterance.onend = () => {
+          try {
+            window.speechSynthesis.cancel();
+          } catch (_) {}
+        };
+        window.speechSynthesis.speak(utterance);
+      };
+
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 4000);
+
+        const res = await fetch("/api/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: cleanText, voice: "ar-EG-SalmaNeural" }),
+          signal: controller.signal,
+        });
+
+        clearTimeout(timeoutId);
+
+        if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        currentAudioRef.current = audio;
+        audio.onended = () => {
+          URL.revokeObjectURL(url);
+          currentAudioRef.current = null;
+        };
+        audio.onerror = () => {
+          URL.revokeObjectURL(url);
+          currentAudioRef.current = null;
+          fallbackSpeak();
+        };
+        await audio.play();
+      } catch (err) {
+        console.warn("[/api/tts failed, using Web Speech fallback]:", err?.message || err);
+        fallbackSpeak();
+      }
+    },
+    [isMuted],
+  );
+  speakEgyptianRef.current = speakEgyptian;
+
   useEffect(() => {
     const handleChunk = (data) => {
       setIsStreaming(true);
@@ -341,6 +431,9 @@ export default function AiAgentTab() {
             debugTrace: trace,
           },
         ]);
+        if (finalText && !data?.error && !data?.requiresConfirmation) {
+          speakEgyptian(finalText);
+        }
       }
 
       if (finalText && isZakaModeRef.current && !data?.error && !data?.requiresConfirmation) {
@@ -660,6 +753,10 @@ export default function AiAgentTab() {
   );
 
   speakReplyRef.current = speakReply;
+
+  // Free Egyptian Arabic TTS using browser Web Speech API (Windows 10 / Microsoft Edge).
+  // Cleans emojis & markdown before speaking, picks Salma/Shakir/ar-EG voice or any Arabic voice,
+  // and respects the Mute toggle.
 
   // Detect insecure HTTP origin on mobile LAN (where Chrome blocks Web Speech / Microphone)
   const getInsecureOriginWarning = useCallback(() => {
@@ -1503,8 +1600,8 @@ export default function AiAgentTab() {
           </div>
         </div>
 
-        {/* Right: Magnifier Quick Icon + "🌙 وضع السهرة (زاقا)" Toggle */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        {/* Right: Magnifier Quick Icon + "🌙 وضع السهرة (زاقا)" Toggle + Mute/Unmute TTS */}
+
           <button
             type="button"
             onClick={() => setShowMagnifier((prev) => !prev)}
@@ -1523,6 +1620,21 @@ export default function AiAgentTab() {
 
           <button
             type="button"
+            onClick={() => setIsMuted((prev) => !prev)}
+            className={`min-h-11 min-w-11 px-2.5 py-1 rounded-xl flex items-center justify-center gap-1 font-bold text-xs border-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
+              isMuted
+                ? "bg-red-600 text-white border-red-400"
+                : "bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border-zinc-600"
+            }`}
+            aria-pressed={isMuted}
+            aria-label={isMuted ? "تفعيل الصوت (Unmute)" : "كتم صوت المساعد (Mute)"}
+            title={isMuted ? "تفعيل النطق الصوتي" : "كتم النطق الصوتي"}
+          >
+            <span aria-hidden="true">{isMuted ? "🔇" : "🔊"}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={toggleZakaMode}
             className={`min-h-11 px-2.5 sm:px-3.5 py-1 rounded-xl flex items-center gap-1.5 font-bold text-xs sm:text-sm border-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 shrink-0 ${
               isZakaMode
@@ -1537,7 +1649,6 @@ export default function AiAgentTab() {
               {isZakaMode ? "إغلاق السهرة (ZAZA - ظاظا)" : "وضع السهرة (ZAZA - ظاظا)"}
             </span>
           </button>
-        </div>
       </header>
 
       {/* ZAKA OLED Lounge Mode Status Strip + Live Heard Monitor */}
