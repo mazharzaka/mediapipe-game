@@ -1,14 +1,15 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { FilesetResolver, FaceLandmarker } from '@mediapipe/tasks-vision';
-import { socket, SERVER_URL } from '../socket';
-import AiAgentTab from './AiAgentTab';
-import TouchpadTab from './TouchpadTab';
-import RemoteTab from './RemoteTab';
+import { useState, useEffect, useRef, useCallback } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { FilesetResolver, FaceLandmarker } from "@mediapipe/tasks-vision";
+import { socket, SERVER_URL } from "../socket";
+import AiAgentTab from "./AiAgentTab";
+import TouchpadTab from "./TouchpadTab";
+import RemoteTab from "./RemoteTab";
 
-const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm';
+const WASM_URL =
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm";
 const MODEL_URL =
-  'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+  "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
 
 // Landmark index 1 is canonical Nose Tip in MediaPipe Face Mesh
 const NOSE_TIP_INDEX = 1;
@@ -19,7 +20,7 @@ const SCROLL_DEADZONE = 0.005; // Vertical deadzone for head tilt scroll
 
 export default function AssistiveController() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const initialTab = searchParams.get('tab') || 'ai';
+  const initialTab = searchParams.get("tab") || "ai";
   const [activeTab, setActiveTab] = useState(initialTab);
 
   const videoRef = useRef(null);
@@ -30,7 +31,9 @@ export default function AssistiveController() {
   const isTrackingRef = useRef(false);
 
   // Vision model & connection state
-  const [modelStatus, setModelStatus] = useState('Initializing camera & model...');
+  const [modelStatus, setModelStatus] = useState(
+    "Initializing camera & model...",
+  );
   const [isModelReady, setIsModelReady] = useState(false);
   const [faceDetected, setFaceDetected] = useState(false);
   const [socketConnected, setSocketConnected] = useState(socket.connected);
@@ -55,7 +58,7 @@ export default function AssistiveController() {
   const [recenterFeedback, setRecenterFeedback] = useState(false);
 
   // Blendshapes & Gesture state
-  const [gestureStatus, setGestureStatus] = useState('Standby');
+  const [gestureStatus, setGestureStatus] = useState("Standby");
   const [blendshapesData, setBlendshapesData] = useState({
     browInnerUp: 0,
     jawRight: 0,
@@ -69,7 +72,7 @@ export default function AssistiveController() {
   const lastScrollTimeRef = useRef(0);
   const lastScrollNoseYRef = useRef(null);
   const isScrollModeRef = useRef(false);
-  const prevGestureStatusRef = useRef('Standby');
+  const prevGestureStatusRef = useRef("Standby");
   const clickFeedbackUntilRef = useRef(0);
   const lastTelemetryUpdateRef = useRef(0);
 
@@ -91,12 +94,12 @@ export default function AssistiveController() {
     const onConnect = () => setSocketConnected(true);
     const onDisconnect = () => setSocketConnected(false);
 
-    socket.on('connect', onConnect);
-    socket.on('disconnect', onDisconnect);
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
 
     return () => {
-      socket.off('connect', onConnect);
-      socket.off('disconnect', onDisconnect);
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
     };
   }, []);
 
@@ -120,7 +123,11 @@ export default function AssistiveController() {
           const timestamp = performance.now();
           const result = landmarker.detectForVideo(video, timestamp);
 
-          if (result && result.faceLandmarks && result.faceLandmarks.length > 0) {
+          if (
+            result &&
+            result.faceLandmarks &&
+            result.faceLandmarks.length > 0
+          ) {
             setFaceDetected(true);
             const landmarks = result.faceLandmarks[0];
             const noseTip = landmarks[NOSE_TIP_INDEX];
@@ -156,10 +163,10 @@ export default function AssistiveController() {
               const categories = result.faceBlendshapes[0].categories;
               for (let i = 0; i < categories.length; i++) {
                 const c = categories[i];
-                if (c.categoryName === 'browInnerUp') browInnerUp = c.score;
-                else if (c.categoryName === 'jawRight') jawRight = c.score;
-                else if (c.categoryName === 'jawLeft') jawLeft = c.score;
-                else if (c.categoryName === 'jawOpen') jawOpen = c.score;
+                if (c.categoryName === "browInnerUp") browInnerUp = c.score;
+                else if (c.categoryName === "jawRight") jawRight = c.score;
+                else if (c.categoryName === "jawLeft") jawLeft = c.score;
+                else if (c.categoryName === "jawOpen") jawOpen = c.score;
               }
             }
 
@@ -172,7 +179,7 @@ export default function AssistiveController() {
 
             // Canvas Visualization (Active Zone Box & Nose Crosshair)
             if (canvas) {
-              const ctx = canvas.getContext('2d');
+              const ctx = canvas.getContext("2d");
               const cw = canvas.width;
               const ch = canvas.height;
               ctx.clearRect(0, 0, cw, ch);
@@ -185,14 +192,19 @@ export default function AssistiveController() {
               const boxCenterX = (1 - centerPosRef.current.x) * cw;
               const boxCenterY = centerPosRef.current.y * ch;
 
-              ctx.strokeStyle = '#D97706';
+              ctx.strokeStyle = "#D97706";
               ctx.lineWidth = 2;
               ctx.setLineDash([8, 6]);
-              ctx.strokeRect(boxPixelMinX, boxPixelMinY, boxPixelWidth, boxPixelHeight);
+              ctx.strokeRect(
+                boxPixelMinX,
+                boxPixelMinY,
+                boxPixelWidth,
+                boxPixelHeight,
+              );
               ctx.setLineDash([]);
 
               // Center Point
-              ctx.fillStyle = '#D97706';
+              ctx.fillStyle = "#D97706";
               ctx.beginPath();
               ctx.arc(boxCenterX, boxCenterY, 5, 0, 2 * Math.PI);
               ctx.fill();
@@ -201,13 +213,13 @@ export default function AssistiveController() {
               const nosePxX = (1 - rawX) * cw;
               const nosePxY = rawY * ch;
 
-              ctx.strokeStyle = isTrackingRef.current ? '#22C55E' : '#D97706';
+              ctx.strokeStyle = isTrackingRef.current ? "#22C55E" : "#D97706";
               ctx.lineWidth = 3;
               ctx.beginPath();
               ctx.arc(nosePxX, nosePxY, 16, 0, 2 * Math.PI);
               ctx.stroke();
 
-              ctx.fillStyle = isTrackingRef.current ? '#22C55E' : '#D97706';
+              ctx.fillStyle = isTrackingRef.current ? "#22C55E" : "#D97706";
               ctx.beginPath();
               ctx.arc(nosePxX, nosePxY, 4, 0, 2 * Math.PI);
               ctx.fill();
@@ -218,29 +230,37 @@ export default function AssistiveController() {
             const isScrollMode = jawOpen > 0.45;
             const isFrozen = browInnerUp > 0.25 || maxJawSide > 0.25;
 
-            let currentStatus = isTrackingRef.current ? 'Tracking Active' : 'Standby';
+            let currentStatus = isTrackingRef.current
+              ? "Tracking Active"
+              : "Standby";
 
             // A. Trigger Click Gestures
-            if (browInnerUp > 0.45 && timestamp - lastClickTimeRef.current >= CLICK_COOLDOWN_MS) {
-              lastClickTimeRef.current = timestamp;
-              clickFeedbackUntilRef.current = timestamp + 500;
-              if (isTrackingRef.current) {
-                socket.emit('mouse_click', { button: 'left' });
-              }
-            } else if (
-              maxJawSide > 0.40 &&
+            if (
+              browInnerUp > 0.45 &&
               timestamp - lastClickTimeRef.current >= CLICK_COOLDOWN_MS
             ) {
               lastClickTimeRef.current = timestamp;
               clickFeedbackUntilRef.current = timestamp + 500;
               if (isTrackingRef.current) {
-                socket.emit('mouse_click', { button: 'right' });
+                socket.emit("mouse_click", { button: "left" });
+              }
+            } else if (
+              maxJawSide > 0.4 &&
+              timestamp - lastClickTimeRef.current >= CLICK_COOLDOWN_MS
+            ) {
+              lastClickTimeRef.current = timestamp;
+              clickFeedbackUntilRef.current = timestamp + 500;
+              if (isTrackingRef.current) {
+                socket.emit("mouse_click", { button: "right" });
               }
             }
 
             // B. Scroll Mode
             if (isScrollMode) {
-              if (!isScrollModeRef.current || lastScrollNoseYRef.current === null) {
+              if (
+                !isScrollModeRef.current ||
+                lastScrollNoseYRef.current === null
+              ) {
                 lastScrollNoseYRef.current = rawY;
                 isScrollModeRef.current = true;
               }
@@ -249,34 +269,42 @@ export default function AssistiveController() {
               if (timestamp - lastScrollTimeRef.current >= SCROLL_THROTTLE_MS) {
                 if (dy < -SCROLL_DEADZONE) {
                   if (isTrackingRef.current) {
-                    socket.emit('mouse_scroll', { direction: 'up', dy, amount: 2 });
+                    socket.emit("mouse_scroll", {
+                      direction: "up",
+                      dy,
+                      amount: 2,
+                    });
                   }
                   lastScrollTimeRef.current = timestamp;
                   lastScrollNoseYRef.current = rawY;
                 } else if (dy > SCROLL_DEADZONE) {
                   if (isTrackingRef.current) {
-                    socket.emit('mouse_scroll', { direction: 'down', dy, amount: 2 });
+                    socket.emit("mouse_scroll", {
+                      direction: "down",
+                      dy,
+                      amount: 2,
+                    });
                   }
                   lastScrollTimeRef.current = timestamp;
                   lastScrollNoseYRef.current = rawY;
                 }
               }
-              currentStatus = 'Scroll Mode';
+              currentStatus = "Scroll Mode";
             } else {
               isScrollModeRef.current = false;
               lastScrollNoseYRef.current = null;
 
               if (isFrozen) {
-                currentStatus = 'Frozen';
+                currentStatus = "Frozen";
               } else {
                 smoothedPosRef.current = { x: finalX, y: finalY };
                 setCoords({ x: finalX, y: finalY });
 
                 if (isTrackingRef.current) {
-                  currentStatus = 'Tracking Active';
+                  currentStatus = "Tracking Active";
                   if (timestamp - lastEmitTimeRef.current >= THROTTLE_MS) {
                     lastEmitTimeRef.current = timestamp;
-                    socket.emit('assistiveMove', { x: finalX, y: finalY });
+                    socket.emit("assistiveMove", { x: finalX, y: finalY });
                     setPacketsSent((prev) => prev + 1);
                   }
                 }
@@ -284,7 +312,7 @@ export default function AssistiveController() {
             }
 
             if (timestamp < clickFeedbackUntilRef.current) {
-              currentStatus = browInnerUp > 0.45 ? 'Left Click' : 'Right Click';
+              currentStatus = browInnerUp > 0.45 ? "Left Click" : "Right Click";
             }
 
             if (currentStatus !== prevGestureStatusRef.current) {
@@ -293,9 +321,9 @@ export default function AssistiveController() {
             }
           } else {
             setFaceDetected(false);
-            if (prevGestureStatusRef.current !== 'Standby') {
-              prevGestureStatusRef.current = 'Standby';
-              setGestureStatus('Standby');
+            if (prevGestureStatusRef.current !== "Standby") {
+              prevGestureStatusRef.current = "Standby";
+              setGestureStatus("Standby");
             }
           }
         }
@@ -307,10 +335,10 @@ export default function AssistiveController() {
     const videoEl = videoRef.current;
     (async () => {
       try {
-        setModelStatus('Requesting camera access / جاري طلب إذن الكاميرا...');
+        setModelStatus("Requesting camera access / جاري طلب إذن الكاميرا...");
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
-            facingMode: 'user',
+            facingMode: "user",
             width: { ideal: 1280 },
             height: { ideal: 720 },
           },
@@ -327,15 +355,17 @@ export default function AssistiveController() {
           await videoRef.current.play();
         }
 
-        setModelStatus('Loading FaceLandmarker model / جاري تحميل نموذج التتبع...');
+        setModelStatus(
+          "Loading FaceLandmarker model / جاري تحميل نموذج التتبع...",
+        );
         const visionFileset = await FilesetResolver.forVisionTasks(WASM_URL);
         const lm = await FaceLandmarker.createFromOptions(visionFileset, {
           baseOptions: {
             modelAssetPath: MODEL_URL,
-            delegate: 'GPU',
+            delegate: "GPU",
           },
           outputFaceBlendshapes: true,
-          runningMode: 'VIDEO',
+          runningMode: "VIDEO",
           numFaces: 1,
         });
 
@@ -346,12 +376,16 @@ export default function AssistiveController() {
 
         landmarker = lm;
         setIsModelReady(true);
-        setModelStatus('Ready. Keep your face in frame / جاهز. حافظ على وجهك داخل الإطار.');
+        setModelStatus(
+          "Ready. Keep your face in frame / جاهز. حافظ على وجهك داخل الإطار.",
+        );
         renderLoop();
       } catch (err) {
-        console.error('Assistive setup error:', err);
+        console.error("Assistive setup error:", err);
         if (!cancelled) {
-          setModelStatus(`Error: ${err.message || 'Could not initialize camera/model'}`);
+          setModelStatus(
+            `Error: ${err.message || "Could not initialize camera/model"}`,
+          );
         }
       }
     })();
@@ -393,43 +427,51 @@ export default function AssistiveController() {
 
   const getBadgeStyle = () => {
     switch (gestureStatus) {
-      case 'Left Click':
-        return 'bg-teal-600 border-2 border-teal-300 text-white';
-      case 'Right Click':
-        return 'bg-blue-600 border-2 border-blue-300 text-white';
-      case 'Scroll Mode':
-        return 'bg-purple-600 border-2 border-purple-300 text-white';
-      case 'Frozen':
-        return 'bg-amber-600 border-2 border-amber-300 text-white';
-      case 'Tracking Active':
-        return 'bg-green-600 border-2 border-green-300 text-white';
+      case "Left Click":
+        return "bg-teal-600 border-2 border-teal-300 text-white";
+      case "Right Click":
+        return "bg-blue-600 border-2 border-blue-300 text-white";
+      case "Scroll Mode":
+        return "bg-purple-600 border-2 border-purple-300 text-white";
+      case "Frozen":
+        return "bg-amber-600 border-2 border-amber-300 text-white";
+      case "Tracking Active":
+        return "bg-green-600 border-2 border-green-300 text-white";
       default:
-        return 'bg-zinc-800 border-2 border-zinc-600 text-zinc-300';
+        return "bg-zinc-800 border-2 border-zinc-600 text-zinc-300";
     }
   };
 
   const tabsList = [
-    { id: 'ai', label: '🤖 المساعد الذكي (ZAZA — ظاظا)', shortLabel: '🤖 ظاظا' },
-    { id: 'touchpad', label: '🖱️ التاتش باد (Touchpad)', shortLabel: '🖱️ ماوس' },
-    { id: 'remote', label: '📱 الريموت (Remote)', shortLabel: '📱 ريموت' },
-    { id: 'face', label: '👤 تتبع الوجه (Face)', shortLabel: '👤 وجه' },
+    {
+      id: "ai",
+      label: "🤖 المساعد الذكي (ZAZA — ظاظا)",
+      shortLabel: "🤖 ظاظا",
+    },
+    {
+      id: "touchpad",
+      label: "🖱️ الريموت والتاتش باد",
+      shortLabel: "🖱️ ماوس+ريموت",
+    },
+    { id: "remote", label: "⌨️ الكتابة والنظام", shortLabel: "⌨️ كتابة" },
+    { id: "face", label: "👤 تتبع الوجه (Face)", shortLabel: "👤 وجه" },
   ];
 
-  const isAiTab = activeTab === 'ai';
+  const isAiTab = activeTab === "ai";
 
   return (
     <main
       className={`bg-zinc-950 text-zinc-50 flex flex-col max-w-5xl mx-auto w-full ${
         isAiTab
-          ? 'flex-1 min-h-0 h-full max-h-full overflow-hidden p-0 gap-0 sm:min-h-screen sm:h-auto sm:max-h-none sm:overflow-visible sm:p-6 lg:p-8 sm:gap-4'
-          : 'flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 gap-6'
+          ? "flex-1 min-h-0 h-full max-h-full overflow-hidden p-0 gap-0 sm:min-h-screen sm:h-auto sm:max-h-none sm:overflow-visible sm:p-6 lg:p-8 sm:gap-4"
+          : "flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 gap-6"
       }`}
       aria-label="Assistive Technology & AI Agent Control Suite"
     >
       {/* Top Header & Connection Status (Hidden on mobile when inside full-viewport AI Chat tab to prevent double scroll) */}
       <header
         className={`${
-          isAiTab ? 'hidden sm:flex' : 'flex'
+          isAiTab ? "hidden sm:flex" : "flex"
         } flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-zinc-700`}
       >
         <div className="space-y-1">
@@ -446,7 +488,8 @@ export default function AssistiveController() {
             </h1>
           </div>
           <p className="text-zinc-300 text-base sm:text-lg">
-            تحكم متكامل بالذكاء الاصطناعي، تتبع الوجه، التاتش باد، والريموت — معتمد (WCAG AAA)
+            تحكم متكامل بالذكاء الاصطناعي، تتبع الوجه، التاتش باد، والريموت —
+            معتمد (WCAG AAA)
           </p>
         </div>
 
@@ -454,19 +497,21 @@ export default function AssistiveController() {
         <div
           className={`flex items-center gap-2 px-3.5 py-2 rounded-xl border-2 text-sm sm:text-base font-bold transition-colors ${
             socketConnected
-              ? 'bg-emerald-950/90 border-emerald-500/70 text-emerald-200'
-              : 'bg-rose-950/90 border-rose-500/70 text-rose-200'
+              ? "bg-emerald-950/90 border-emerald-500/70 text-emerald-200"
+              : "bg-rose-950/90 border-rose-500/70 text-rose-200"
           }`}
           role="status"
           aria-live="polite"
         >
           <span
             className={`inline-block w-3 h-3 rounded-full ${
-              socketConnected ? 'bg-emerald-400 animate-pulse' : 'bg-rose-500'
+              socketConnected ? "bg-emerald-400 animate-pulse" : "bg-rose-500"
             }`}
             aria-hidden="true"
           />
-          <span>{socketConnected ? 'متصل بالكمبيوتر' : 'غير متصل بالكمبيوتر'}</span>
+          <span>
+            {socketConnected ? "متصل بالكمبيوتر" : "غير متصل بالكمبيوتر"}
+          </span>
         </div>
       </header>
 
@@ -475,8 +520,8 @@ export default function AssistiveController() {
         aria-label="Application Control Modes"
         className={`bg-zinc-900 border-zinc-700 shrink-0 ${
           isAiTab
-            ? 'grid grid-cols-4 gap-1 p-1 border-b sm:gap-3 sm:p-2 sm:rounded-2xl sm:border-2'
-            : 'grid grid-cols-2 sm:grid-cols-4 gap-3 p-2 rounded-2xl border-2'
+            ? "grid grid-cols-4 gap-1 p-1 border-b sm:gap-3 sm:p-2 sm:rounded-2xl sm:border-2"
+            : "grid grid-cols-2 sm:grid-cols-4 gap-3 p-2 rounded-2xl border-2"
         }`}
       >
         {tabsList.map((tab) => {
@@ -488,33 +533,37 @@ export default function AssistiveController() {
               onClick={() => switchTab(tab.id)}
               className={`rounded-xl font-bold flex items-center justify-center text-center transition-colors duration-150 border-2 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 ${
                 isAiTab
-                  ? 'min-h-11 px-1.5 py-1.5 text-xs sm:min-h-14 sm:px-4 sm:py-2.5 sm:text-lg'
-                  : 'min-h-16 px-4 py-3 text-lg sm:text-xl'
+                  ? "min-h-11 px-1.5 py-1.5 text-xs sm:min-h-14 sm:px-4 sm:py-2.5 sm:text-lg"
+                  : "min-h-16 px-4 py-3 text-lg sm:text-xl"
               } ${
                 isActive
-                  ? 'bg-teal-600 text-white border-teal-300 shadow-none'
-                  : 'bg-zinc-950 text-zinc-300 hover:text-white hover:bg-zinc-800 border-zinc-800'
+                  ? "bg-teal-600 text-white border-teal-300 shadow-none"
+                  : "bg-zinc-950 text-zinc-300 hover:text-white hover:bg-zinc-800 border-zinc-800"
               }`}
-              aria-current={isActive ? 'page' : undefined}
+              aria-current={isActive ? "page" : undefined}
             >
-              <span className={isAiTab ? 'sm:hidden truncate' : 'hidden'}>{tab.shortLabel}</span>
-              <span className={isAiTab ? 'hidden sm:inline' : 'inline'}>{tab.label}</span>
+              <span className={isAiTab ? "sm:hidden truncate" : "hidden"}>
+                {tab.shortLabel}
+              </span>
+              <span className={isAiTab ? "hidden sm:inline" : "inline"}>
+                {tab.label}
+              </span>
             </button>
           );
         })}
       </nav>
 
       {/* TAB 1: AI OS AGENT */}
-      {activeTab === 'ai' && <AiAgentTab />}
+      {activeTab === "ai" && <AiAgentTab />}
 
       {/* TAB 2: TOUCHPAD */}
-      {activeTab === 'touchpad' && <TouchpadTab />}
+      {activeTab === "touchpad" && <TouchpadTab socket={socket} />}
 
       {/* TAB 3: REMOTE */}
-      {activeTab === 'remote' && <RemoteTab />}
+      {activeTab === "remote" && <RemoteTab />}
 
       {/* TAB 4: FACE TRACKING (Keep DOM active to preserve camera stream) */}
-      <div className={activeTab === 'face' ? 'flex flex-col gap-6' : 'hidden'}>
+      <div className={activeTab === "face" ? "flex flex-col gap-6" : "hidden"}>
         {/* EMERGENCY SAFETY ACTION BUTTON */}
         <section aria-label="Safety Tracking Control">
           <button
@@ -523,14 +572,14 @@ export default function AssistiveController() {
             disabled={!isModelReady}
             className={`w-full min-h-24 px-6 py-5 rounded-xl text-xl sm:text-2xl font-bold tracking-wide transition-colors duration-150 flex items-center justify-center gap-4 border-2 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:ring-offset-4 focus-visible:ring-offset-zinc-950 disabled:opacity-50 disabled:cursor-not-allowed ${
               isTracking
-                ? 'bg-red-600 hover:bg-red-500 text-white border-red-300 shadow-none'
-                : 'bg-teal-600 hover:bg-teal-500 text-white border-teal-300 shadow-none'
+                ? "bg-red-600 hover:bg-red-500 text-white border-red-300 shadow-none"
+                : "bg-teal-600 hover:bg-teal-500 text-white border-teal-300 shadow-none"
             }`}
             aria-pressed={isTracking}
             aria-label={
               isTracking
-                ? 'Safety Emergency Stop: Stop Tracking Mouse'
-                : 'Start Tracking: Begin Moving Mouse with Head'
+                ? "Safety Emergency Stop: Stop Tracking Mouse"
+                : "Start Tracking: Begin Moving Mouse with Head"
             }
           >
             {isTracking ? (
@@ -564,7 +613,8 @@ export default function AssistiveController() {
                 ضبط المركز والزاوية / Recenter
               </h2>
               <p className="text-base text-zinc-300 leading-relaxed">
-                ثبّت رأسك في الوضعية الأكثر راحة لك، ثم اضغط على الزر ليصبح موضع أنفك الحالي هو منتصف الشاشة.
+                ثبّت رأسك في الوضعية الأكثر راحة لك، ثم اضغط على الزر ليصبح موضع
+                أنفك الحالي هو منتصف الشاشة.
               </p>
 
               <button
@@ -572,8 +622,8 @@ export default function AssistiveController() {
                 onClick={handleRecenter}
                 className={`w-full min-h-16 px-6 py-4 rounded-xl font-bold text-xl flex items-center justify-center gap-3 border-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 ${
                   recenterFeedback
-                    ? 'bg-green-600 text-white border-green-300'
-                    : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-300'
+                    ? "bg-green-600 text-white border-green-300"
+                    : "bg-amber-600 hover:bg-amber-500 text-white border-amber-300"
                 }`}
                 aria-label="Recenter current nose position as screen center"
               >
@@ -582,8 +632,8 @@ export default function AssistiveController() {
                 </span>
                 <span>
                   {recenterFeedback
-                    ? 'تم ضبط المركز بنجاح! / Recentered'
-                    : 'Recenter / ضبط المركز'}
+                    ? "تم ضبط المركز بنجاح! / Recentered"
+                    : "Recenter / ضبط المركز"}
                 </span>
               </button>
             </div>
@@ -610,7 +660,9 @@ export default function AssistiveController() {
                   max="5.0"
                   step="0.5"
                   value={sensitivity}
-                  onChange={(e) => changeSensitivity(parseFloat(e.target.value))}
+                  onChange={(e) =>
+                    changeSensitivity(parseFloat(e.target.value))
+                  }
                   className="w-full h-4 bg-zinc-950 border border-zinc-700 rounded-lg cursor-pointer accent-teal-500 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950"
                   aria-valuemin={1.0}
                   aria-valuemax={5.0}
@@ -658,7 +710,10 @@ export default function AssistiveController() {
                 </div>
                 <div className="flex justify-between">
                   <span>Server Endpoint:</span>
-                  <span className="text-zinc-400 text-xs truncate max-w-[200px]" title={SERVER_URL}>
+                  <span
+                    className="text-zinc-400 text-xs truncate max-w-[200px]"
+                    title={SERVER_URL}
+                  >
                     {SERVER_URL}
                   </span>
                 </div>
@@ -697,7 +752,9 @@ export default function AssistiveController() {
                     className="w-10 h-10 border-4 border-teal-500 border-t-transparent rounded-full animate-spin mb-4"
                     aria-hidden="true"
                   />
-                  <p className="text-xl font-bold text-zinc-50">{modelStatus}</p>
+                  <p className="text-xl font-bold text-zinc-50">
+                    {modelStatus}
+                  </p>
                 </div>
               )}
 
@@ -714,12 +771,12 @@ export default function AssistiveController() {
                 <div
                   className={`px-3 py-1.5 rounded-lg border text-sm font-bold flex items-center gap-2 ${
                     faceDetected
-                      ? 'bg-zinc-900/90 border-green-500 text-green-400'
-                      : 'bg-zinc-900/90 border-amber-500 text-amber-300'
+                      ? "bg-zinc-900/90 border-green-500 text-green-400"
+                      : "bg-zinc-900/90 border-amber-500 text-amber-300"
                   }`}
                 >
-                  <span aria-hidden="true">{faceDetected ? '●' : '■'}</span>
-                  <span>{faceDetected ? 'Face Locked' : 'Searching Face'}</span>
+                  <span aria-hidden="true">{faceDetected ? "●" : "■"}</span>
+                  <span>{faceDetected ? "Face Locked" : "Searching Face"}</span>
                 </div>
               </div>
             </div>
@@ -731,13 +788,16 @@ export default function AssistiveController() {
               </p>
               <ul className="list-disc list-inside space-y-1.5 pr-2">
                 <li>
-                  <strong>Left Click (نقرة يسار):</strong> ارفع حاجبيك لأعلى (Brow Up) للضغط كليك يسار.
+                  <strong>Left Click (نقرة يسار):</strong> ارفع حاجبيك لأعلى
+                  (Brow Up) للضغط كليك يسار.
                 </li>
                 <li>
-                  <strong>Right Click (نقرة يمين):</strong> حرّك فكك للجانب الأيمن أو الأيسر (Jaw Side) للضغط كليك يمين.
+                  <strong>Right Click (نقرة يمين):</strong> حرّك فكك للجانب
+                  الأيمن أو الأيسر (Jaw Side) للضغط كليك يمين.
                 </li>
                 <li>
-                  <strong>Scroll Mode (وضع التمرير):</strong> افتح فمك (Jaw Open) وحرّك رأسك لأعلى أو لأسفل للتمرير بدلاً من تحريك المؤشر.
+                  <strong>Scroll Mode (وضع التمرير):</strong> افتح فمك (Jaw
+                  Open) وحرّك رأسك لأعلى أو لأسفل للتمرير بدلاً من تحريك المؤشر.
                 </li>
               </ul>
             </div>

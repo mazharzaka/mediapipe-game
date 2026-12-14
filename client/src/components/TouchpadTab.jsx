@@ -1,7 +1,18 @@
 import { useState, useRef, useEffect } from 'react';
-import { socket } from '../socket';
+import { socket as defaultSocket } from '../socket';
 
-export default function TouchpadTab() {
+const MOVE_THROTTLE_MS = 35; // ~28Hz max mouse movement emission rate to prevent mobile socket flooding
+
+/**
+ * Unified Remote & Touchpad Hub (WCAG AAA Compliant)
+ * Combines:
+ * 1. Interactive Touchpad Surface (touch-action: none, 35ms volatile throttle, Tap-to-Click, Double-Tap, 2-finger scroll, Mouse drag)
+ * 2. Embedded Sensitivity Slider in the Touchpad Header
+ * 3. Left Click & Right Click buttons directly below the surface
+ * 4. Compact Remote Control Panel (Volume, Media Playback, YouTube & System Shortcuts)
+ * Side-by-side on wide screens (lg:grid-cols-12), stacked tightly on mobile without long scrolling.
+ */
+export default function TouchpadTab({ socket = defaultSocket }) {
   const [sensitivity, setSensitivity] = useState(1.8);
   const sensitivityRef = useRef(1.8);
   const [scrollSpeed, setScrollSpeed] = useState(2);
@@ -10,13 +21,15 @@ export default function TouchpadTab() {
   const [gestureFeedback, setGestureFeedback] = useState('');
   const [isBigCursor, setIsBigCursor] = useState(false);
 
-  // rAF motion accumulator refs
+  // 35ms (~28Hz) motion accumulator refs
   const pendingDeltaRef = useRef({ dx: 0, dy: 0 });
-  const rafRef = useRef(null);
+  const moveThrottleTimerRef = useRef(null);
+  const lastMoveEmitTimeRef = useRef(0);
 
   // Continuous hold scroll refs
   const scrollIntervalRef = useRef(null);
   const scrollTimeoutRef = useRef(null);
+  const feedbackTimerRef = useRef(null);
 
   // Single & Double Tap tracking refs
   const touchStartRef = useRef({ x: 0, y: 0, time: 0 });
@@ -29,8 +42,10 @@ export default function TouchpadTab() {
   const lastTwoFingerYRef = useRef(0);
   const isTwoFingerRef = useRef(false);
 
-  // Desktop mouse fallback refs
+  // Desktop mouse drag fallback refs
   const isPointerDownRef = useRef(false);
+  const pointerStartRef = useRef({ x: 0, y: 0, time: 0 });
+  const pointerMovedRef = useRef(false);
   const lastPointerPosRef = useRef({ x: 0, y: 0 });
 
   useEffect(() => {
@@ -38,25 +53,41 @@ export default function TouchpadTab() {
   }, [sensitivity]);
 
   useEffect(() => {
+    scrollSpeedRef.current = scrollSpeed;
+  }, [scrollSpeed]);
+
+  useEffect(() => {
     const handleBigCursorStatus = (data) => {
       if (typeof data?.enabled === 'boolean') {
         setIsBigCursor(data.enabled);
       }
     };
+    const handleRemoteFeedback = (data) => {
+      if (data?.success && data?.message) {
+        showFeedback(`✓ ${data.message}`);
+      } else if (data?.error) {
+        showFeedback(`✕ ${data.error}`);
+      }
+    };
+
     socket.on('big_cursor_status', handleBigCursorStatus);
+    socket.on('remote_feedback', handleRemoteFeedback);
 
     return () => {
       socket.off('big_cursor_status', handleBigCursorStatus);
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      socket.off('remote_feedback', handleRemoteFeedback);
+      if (moveThrottleTimerRef.current) clearTimeout(moveThrottleTimerRef.current);
       if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
       if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current);
       if (scrollIntervalRef.current) clearInterval(scrollIntervalRef.current);
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
     };
-  }, []);
+  }, [socket]);
 
   const showFeedback = (text) => {
     setGestureFeedback(text);
-    setTimeout(() => setGestureFeedback(''), 1200);
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => setGestureFeedback(''), 1400);
   };
 
   const triggerScroll = (dy) => {
@@ -64,12 +95,6 @@ export default function TouchpadTab() {
     showFeedback(dy < 0 ? '▲ تمرير لأعلى' : '▼ تمرير لأسفل');
   };
 
-  const handleCloseTab = () => {
-    socket.emit('close_tab');
-    showFeedback('✕ تم إغلاق التاب (Ctrl+W)');
-  };
-
-  // Continuous hold scroll support
   const startContinuousScroll = (dy) => {
     stopContinuousScroll();
     triggerScroll(dy);
@@ -87,20 +112,38 @@ export default function TouchpadTab() {
     scrollIntervalRef.current = null;
   };
 
-  // Flush accumulated deltas synced with screen refresh (rAF)
-  const scheduleFlush = () => {
-    if (rafRef.current) return;
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = null;
-      const { dx, dy } = pendingDeltaRef.current;
-      if (dx !== 0 || dy !== 0) {
-        socket.emit('touchpad_move', { dx, dy });
-        pendingDeltaRef.current = { dx: 0, dy: 0 };
-      }
-    });
+  // Flush accumulated deltas at most once every 35ms (~28Hz) using socket.volatile.emit
+  const flushPendingMove = () => {
+    const { dx, dy } = pendingDeltaRef.current;
+    if (dx !== 0 || dy !== 0) {
+      pendingDeltaRef.current = { dx: 0, dy: 0 };
+      lastMoveEmitTimeRef.current = performance.now();
+      socket.volatile.emit('touchpad_move', { dx, dy });
+    }
   };
 
-  // --- TOUCH EVENTS (Mobile & Touchscreens with 1-finger / 2-finger gestures) ---
+  const scheduleFlush = () => {
+    const now = performance.now();
+    const elapsed = now - lastMoveEmitTimeRef.current;
+
+    if (elapsed >= MOVE_THROTTLE_MS) {
+      if (moveThrottleTimerRef.current) {
+        clearTimeout(moveThrottleTimerRef.current);
+        moveThrottleTimerRef.current = null;
+      }
+      flushPendingMove();
+      return;
+    }
+
+    if (!moveThrottleTimerRef.current) {
+      moveThrottleTimerRef.current = setTimeout(() => {
+        moveThrottleTimerRef.current = null;
+        flushPendingMove();
+      }, MOVE_THROTTLE_MS - elapsed);
+    }
+  };
+
+  // --- TOUCH EVENTS (Mobile & Touchscreens: 1-finger move/tap + 2-finger scroll) ---
   const handleTouchStart = (e) => {
     setIsInteracting(true);
     socket.emit('touchpad_start');
@@ -115,7 +158,6 @@ export default function TouchpadTab() {
     } else if (touches.length === 2) {
       isTwoFingerRef.current = true;
       hasMovedRef.current = true;
-      // Midpoint Y for two-finger scrolling
       lastTwoFingerYRef.current = (touches[0].clientY + touches[1].clientY) / 2;
     }
   };
@@ -136,7 +178,6 @@ export default function TouchpadTab() {
         hasMovedRef.current = true;
       }
 
-      // Smooth step acceleration: stepDist > 12 gives 1.8x boost, otherwise 1.0x linear
       const stepDist = Math.hypot(rawDx, rawDy);
       const accel = stepDist > 12 ? 1.8 : 1.0;
 
@@ -149,12 +190,12 @@ export default function TouchpadTab() {
       isTwoFingerRef.current = true;
       hasMovedRef.current = true;
       const midY = (touches[0].clientY + touches[1].clientY) / 2;
-      const dy = (lastTwoFingerYRef.current - midY) * 2.2; // Natural 2-finger scroll
+      const dy = (lastTwoFingerYRef.current - midY) * 2.2;
 
       if (Math.abs(dy) > 1.5) {
         socket.emit('touchpad_scroll', { dy, speedMultiplier: scrollSpeedRef.current });
         lastTwoFingerYRef.current = midY;
-        showFeedback('↕️ تمرير بإصبعين (Scroll)');
+        showFeedback('↕️ تمرير بإصبعين');
       }
     }
   };
@@ -173,26 +214,23 @@ export default function TouchpadTab() {
     if (e.touches.length === 0) {
       setIsInteracting(false);
 
-      // Evaluate Tap Gestures (only if didn't drag and duration was brief)
       const duration = Date.now() - touchStartRef.current.time;
       if (!hasMovedRef.current && !isTwoFingerRef.current && duration < 280) {
         const now = Date.now();
         if (now - lastTapTimeRef.current < 300) {
-          // Double Tap!
           if (singleTapTimerRef.current) {
             clearTimeout(singleTapTimerRef.current);
             singleTapTimerRef.current = null;
           }
           lastTapTimeRef.current = 0;
           socket.emit('mouse_double_click');
-          showFeedback('✌️ نقرة مزدوجة (Double Tap)');
+          showFeedback('✌️ دبل كليك');
         } else {
-          // Single Tap candidate (wait briefly to see if second tap follows)
           lastTapTimeRef.current = now;
           singleTapTimerRef.current = setTimeout(() => {
             socket.emit('touchpad_click', { button: 'left' });
-            showFeedback('👆 نقرة يسار (Single Tap)');
-          }, 240);
+            showFeedback('👆 كليك شمال');
+          }, 220);
         }
       }
 
@@ -200,12 +238,14 @@ export default function TouchpadTab() {
     }
   };
 
-  // --- DESKTOP POINTER FALLBACK (For testing with mouse on PC) ---
+  // --- DESKTOP MOUSE DRAG FALLBACK ---
   const handlePointerDown = (e) => {
-    if (e.pointerType === 'touch') return; // Handled by Touch events
+    if (e.pointerType === 'touch') return;
     e.currentTarget.setPointerCapture(e.pointerId);
     socket.emit('touchpad_start');
     isPointerDownRef.current = true;
+    pointerMovedRef.current = false;
+    pointerStartRef.current = { x: e.clientX, y: e.clientY, time: Date.now() };
     lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
     setIsInteracting(true);
   };
@@ -214,6 +254,15 @@ export default function TouchpadTab() {
     if (e.pointerType === 'touch' || !isPointerDownRef.current) return;
     const rawDx = e.clientX - lastPointerPosRef.current.x;
     const rawDy = e.clientY - lastPointerPosRef.current.y;
+
+    if (
+      Math.hypot(
+        e.clientX - pointerStartRef.current.x,
+        e.clientY - pointerStartRef.current.y
+      ) > 5
+    ) {
+      pointerMovedRef.current = true;
+    }
 
     const stepDist = Math.hypot(rawDx, rawDy);
     const accel = stepDist > 12 ? 1.8 : 1.0;
@@ -227,258 +276,395 @@ export default function TouchpadTab() {
 
   const handlePointerUp = (e) => {
     if (e.pointerType === 'touch') return;
+    const wasTap = !pointerMovedRef.current && Date.now() - pointerStartRef.current.time < 260;
     isPointerDownRef.current = false;
     setIsInteracting(false);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {}
+    if (wasTap) {
+      socket.emit('touchpad_click', { button: 'left' });
+      showFeedback('👆 كليك شمال');
+    }
   };
 
+  // --- ACTIONS ---
   const triggerClick = (button) => {
     socket.emit('touchpad_click', { button });
-    showFeedback(button === 'left' ? '👆 كليك يسار' : '👉 كليك يمين');
+    showFeedback(button === 'left' ? '👆 كليك شمال' : '👉 كليك يمين');
   };
 
-  const triggerDoubleClick = () => {
-    socket.emit('mouse_double_click');
-    showFeedback('✌️ دبل كليك');
+  const triggerMedia = (action, label) => {
+    socket.emit('remote_media', { action });
+    if (label) showFeedback(label);
+  };
+
+  const triggerYoutube = (action, label) => {
+    socket.emit('youtube_control', { action });
+    if (label) showFeedback(label);
+  };
+
+  const triggerSystem = (action, label) => {
+    socket.emit('system_control', { action });
+    if (label) showFeedback(label);
+  };
+
+  const handleCloseTab = () => {
+    socket.emit('close_tab');
+    showFeedback('✕ إغلاق التاب');
   };
 
   return (
-    <div
-      className="h-[calc(100dvh-64px)] max-h-[calc(100dvh-64px)] overflow-hidden flex flex-col gap-2 w-full select-none"
-      aria-label="Touchpad Mouse Controller"
+    <section
+      className="w-full rounded-2xl bg-zinc-900 border-2 border-zinc-700 p-3 sm:p-5 flex flex-col gap-3 sm:gap-4 select-none"
+      aria-label="Unified Remote and Touchpad Hub"
     >
-      {/* Information Header, Big Cursor & Sensitivity */}
-      <div className="p-3 sm:p-4 rounded-xl bg-zinc-900 border-2 border-zinc-700 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2">
-          <span className="text-2xl" aria-hidden="true">
-            🖱️
-          </span>
-          <h2 className="text-xl sm:text-2xl font-bold text-zinc-50">التاتش باد الذكي</h2>
-          {gestureFeedback && (
-            <span
-              className="px-2.5 py-1 rounded-md bg-teal-950 border border-teal-400 text-teal-300 font-bold text-sm animate-in fade-in"
-              role="status"
-            >
-              {gestureFeedback}
-            </span>
-          )}
-        </div>
+      {/* UNIFIED CARD GRID: Side-by-side on wide screens, tightly stacked on mobile */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-5 items-stretch">
+        {/* ============================================================ */}
+        {/* LEFT / TOP: INTERACTIVE TOUCHPAD + EMBEDDED SENSITIVITY      */}
+        {/* ============================================================ */}
+        <div className="lg:col-span-7 flex flex-col gap-2.5 sm:gap-3">
+          {/* Touchpad Header with Embedded Sensitivity Slider & Big Cursor */}
+          <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 sm:p-3 rounded-xl bg-zinc-950 border border-zinc-800">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-xl sm:text-2xl" aria-hidden="true">
+                🖱️
+              </span>
+              <h2 className="text-base sm:text-xl font-bold text-zinc-50 truncate">
+                التاتش باد الذكي
+              </h2>
+              {gestureFeedback && (
+                <span
+                  className="px-2 py-0.5 rounded bg-teal-950 border border-teal-400 text-teal-300 font-bold text-xs sm:text-sm truncate"
+                  role="status"
+                >
+                  {gestureFeedback}
+                </span>
+              )}
+            </div>
 
-        {/* Controls bar: Big Cursor Toggle & Sensitivity */}
-        <div className="flex items-center gap-2 sm:gap-3">
-          {/* Big Cursor Mode Toggle Button (WCAG AAA >= 56px) */}
-          <button
-            type="button"
-            onClick={() => socket.emit('toggle_big_cursor', { enable: !isBigCursor })}
-            className={`min-h-14 px-3 sm:px-4 py-2 rounded-xl font-bold text-sm sm:text-base border-2 flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 transition-colors ${
-              isBigCursor
-                ? 'bg-amber-600 hover:bg-amber-500 text-white border-amber-300'
-                : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border-zinc-600'
-            }`}
-            aria-label="Toggle Big Mouse Cursor (96px)"
-          >
-            <span className="text-lg" aria-hidden="true">
-              🔍
-            </span>
-            <span>{isBigCursor ? 'ماوس كبير: 96px' : 'ماوس كبير 🔍'}</span>
-          </button>
+            <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
+              {/* Embedded Sensitivity Slider */}
+              <div className="flex items-center gap-2 bg-zinc-900 px-2.5 py-1.5 rounded-lg border border-zinc-700 flex-1 sm:flex-initial">
+                <label
+                  htmlFor="unified-tp-sens"
+                  className="text-xs sm:text-sm font-bold text-zinc-200 whitespace-nowrap"
+                >
+                  الحساسية:
+                </label>
+                <input
+                  id="unified-tp-sens"
+                  type="range"
+                  min="0.5"
+                  max="4.0"
+                  step="0.5"
+                  value={sensitivity}
+                  onChange={(e) => setSensitivity(parseFloat(e.target.value))}
+                  className="w-20 sm:w-24 accent-teal-500 cursor-pointer"
+                  aria-label="حساسية حركة الماوس"
+                />
+                <span className="font-mono text-xs sm:text-sm font-bold text-teal-300 min-w-[3ch] text-center">
+                  {sensitivity.toFixed(1)}x
+                </span>
+              </div>
 
-          <div className="flex items-center gap-2 bg-zinc-950 px-3 py-2 rounded-xl border border-zinc-800 min-h-14">
-            <label htmlFor="tp-sens" className="text-xs sm:text-sm font-bold text-zinc-300">
-              الحساسية:
-            </label>
-            <input
-              id="tp-sens"
-              type="range"
-              min="0.5"
-              max="4.0"
-              step="0.5"
-              value={sensitivity}
-              onChange={(e) => setSensitivity(parseFloat(e.target.value))}
-              className="w-16 sm:w-20 accent-teal-500 cursor-pointer"
-            />
-            <span className="font-mono text-teal-400 font-bold text-sm">
-              {sensitivity.toFixed(1)}x
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Main Touchpad Surface (Takes all remaining screen height flex-1, min-h-[280px], touch-action: none ONLY on this) */}
-      <div
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={handleTouchCancel}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        style={{ touchAction: 'none' }}
-        className={`flex-1 min-h-[280px] w-full rounded-2xl bg-zinc-900 border-2 transition-colors flex flex-col items-center justify-center p-4 relative cursor-crosshair select-none ${
-          isInteracting ? 'border-teal-400 bg-zinc-900/95' : 'border-zinc-700'
-        }`}
-        role="region"
-        aria-label="Touchpad surface"
-      >
-        <div className="flex flex-col items-center gap-2 text-center pointer-events-none select-none">
-          <span className="text-4xl sm:text-5xl" aria-hidden="true">
-            🖱️
-          </span>
-          <span className="text-xl sm:text-2xl font-bold text-zinc-100">
-            {isInteracting ? 'جاري تحريك المؤشر...' : 'المس واسحب هنا للتحكم'}
-          </span>
-          <div className="inline-flex flex-wrap items-center justify-center gap-2 text-xs sm:text-sm text-zinc-300 pt-1">
-            <span className="px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800">
-              👆 لمسة = كليك يسار
-            </span>
-            <span className="px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800">
-              ✌️ لمستين = دبل كليك
-            </span>
-            <span className="px-2 py-0.5 rounded bg-zinc-950 border border-zinc-800">
-              ↕️ سحب بإصبعين = سكرول
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Pinned Bottom Controls (Fixed at bottom with touch-action: manipulation to prevent click lockup) */}
-      <div
-        className="flex flex-col gap-2 shrink-0 w-full pb-1"
-        style={{ touchAction: 'manipulation' }}
-      >
-        {/* Scroll Speed Selection (1x, 2x, 4x) */}
-        <div className="flex items-center justify-between gap-2 px-1 py-0.5">
-          <span className="text-xs sm:text-sm font-bold text-zinc-300">
-            سرعة التمرير (Scroll Speed):
-          </span>
-          <div className="flex items-center gap-1.5 bg-zinc-950 p-1 rounded-lg border border-zinc-800">
-            {[
-              { label: 'بطيء 1x', val: 1 },
-              { label: 'متوسط 2x', val: 2 },
-              { label: 'سريع 4x', val: 4 },
-            ].map((s) => (
+              {/* Big Cursor Toggle */}
               <button
-                key={s.val}
                 type="button"
-                onClick={() => {
-                  setScrollSpeed(s.val);
-                  scrollSpeedRef.current = s.val;
-                  showFeedback(`سرعة التمرير: ${s.label}`);
-                }}
-                className={`min-h-9 px-3 py-1 rounded text-xs sm:text-sm font-bold transition-colors ${
-                  scrollSpeed === s.val
-                    ? 'bg-teal-600 text-white shadow-none'
-                    : 'text-zinc-400 hover:text-zinc-200 bg-zinc-900 border border-zinc-800'
+                onClick={() => socket.emit('toggle_big_cursor', { enable: !isBigCursor })}
+                className={`min-h-11 px-2.5 py-1.5 rounded-lg font-bold text-xs sm:text-sm border-2 flex items-center gap-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150 ${
+                  isBigCursor
+                    ? 'bg-amber-600 text-white border-amber-300'
+                    : 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border-zinc-600'
                 }`}
-                aria-pressed={scrollSpeed === s.val}
+                aria-pressed={isBigCursor}
+                aria-label="تبديل الماوس الكبير"
+                title="ماوس كبير 96px"
               >
-                {s.label}
+                <span aria-hidden="true">🔍</span>
+                <span className="hidden sm:inline">{isBigCursor ? '96px' : 'كبير'}</span>
               </button>
-            ))}
+            </div>
+          </div>
+
+          {/* Interactive Touchpad Surface (touch-action: none) */}
+          <div
+            role="application"
+            aria-label="مساحة التاتش باد لتحريك الماوس والنقر"
+            onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+            onTouchCancel={handleTouchCancel}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            style={{ touchAction: 'none' }}
+            className={`touch-none flex-1 min-h-[210px] sm:min-h-[270px] lg:min-h-[340px] w-full rounded-xl border-2 flex flex-col items-center justify-center gap-2 p-4 text-center cursor-crosshair transition-colors duration-150 ${
+              isInteracting
+                ? 'bg-zinc-950 border-teal-400'
+                : 'bg-zinc-950 border-zinc-700 hover:border-zinc-500'
+            }`}
+          >
+            <span className="text-3xl sm:text-4xl pointer-events-none" aria-hidden="true">
+              {isInteracting ? '🎯' : '👆'}
+            </span>
+            <p className="text-base sm:text-lg font-bold text-zinc-100 pointer-events-none">
+              {isInteracting ? 'جاري تحريك المؤشر...' : 'اسحب إصبعك هنا لتحريك الماوس'}
+            </p>
+            <p className="text-xs sm:text-sm text-zinc-300 pointer-events-none">
+              نقرة خفيفة = كليك شمال • نقرتين = دبل كليك • إصبعين = سكرول
+            </p>
+          </div>
+
+          {/* Left Click & Right Click Directly Below Touchpad */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => triggerClick('left')}
+              className="min-h-14 px-4 py-3 rounded-xl bg-teal-600 hover:bg-teal-500 active:bg-teal-700 text-white font-bold text-base sm:text-lg border-2 border-teal-300 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 transition-colors duration-150"
+              aria-label="كليك شمال Left Click"
+            >
+              <span aria-hidden="true">👆</span>
+              <span>كليك شمال (Left)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => triggerClick('right')}
+              className="min-h-14 px-4 py-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-50 font-bold text-base sm:text-lg border-2 border-zinc-600 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 transition-colors duration-150"
+              aria-label="كليك يمين Right Click"
+            >
+              <span aria-hidden="true">👉</span>
+              <span>كليك يمين (Right)</span>
+            </button>
+          </div>
+
+          {/* Compact Scroll & Close Tab Strip */}
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onPointerDown={() => startContinuousScroll(-40)}
+              onPointerUp={stopContinuousScroll}
+              onPointerLeave={stopContinuousScroll}
+              onPointerCancel={stopContinuousScroll}
+              className="min-h-14 px-2 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-100 font-bold text-sm sm:text-base border-2 border-zinc-600 flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="تمرير لأعلى Scroll Up"
+            >
+              <span aria-hidden="true">▲</span>
+              <span>أعلى</span>
+            </button>
+
+            <button
+              type="button"
+              onPointerDown={() => startContinuousScroll(40)}
+              onPointerUp={stopContinuousScroll}
+              onPointerLeave={stopContinuousScroll}
+              onPointerCancel={stopContinuousScroll}
+              className="min-h-14 px-2 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-100 font-bold text-sm sm:text-base border-2 border-zinc-600 flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="تمرير لأسفل Scroll Down"
+            >
+              <span aria-hidden="true">▼</span>
+              <span>أسفل</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCloseTab}
+              className="min-h-14 px-2 py-2 rounded-xl bg-red-600 hover:bg-red-500 active:bg-red-700 text-white font-bold text-sm sm:text-base border-2 border-red-300 flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="قفل التاب Close Tab"
+            >
+              <span aria-hidden="true">✕</span>
+              <span>قفل التاب</span>
+            </button>
           </div>
         </div>
 
-        {/* Scroll & Close Tab Buttons Row (Continuous Hold Supported) */}
-        <section
-          aria-label="Scroll and Tab Controls"
-          className="grid grid-cols-3 gap-2 sm:gap-3"
-          style={{ touchAction: 'manipulation' }}
+        {/* ============================================================ */}
+        {/* RIGHT / BOTTOM: UNIFIED REMOTE CONTROL PANEL                 */}
+        {/* ============================================================ */}
+        <div
+          className="lg:col-span-5 flex flex-col gap-2.5 sm:gap-3 p-3 sm:p-4 rounded-xl bg-zinc-950 border-2 border-zinc-800 justify-between"
+          aria-label="أزرار الريموت السريعة"
         >
+          <div className="flex items-center justify-between border-b border-zinc-800 pb-2">
+            <h3 className="text-base sm:text-lg font-bold text-zinc-50 flex items-center gap-2">
+              <span aria-hidden="true">📱</span>
+              <span>الريموت السريع</span>
+            </h3>
+            {/* Scroll speed quick toggle */}
+            <div className="flex items-center gap-1" aria-label="سرعة السكرول">
+              {[1, 2, 4].map((spd) => (
+                <button
+                  key={spd}
+                  type="button"
+                  onClick={() => setScrollSpeed(spd)}
+                  className={`px-2 py-1 rounded text-xs font-mono font-bold border transition-colors ${
+                    scrollSpeed === spd
+                      ? 'bg-teal-600 text-white border-teal-300'
+                      : 'bg-zinc-900 text-zinc-300 border-zinc-700 hover:bg-zinc-800'
+                  }`}
+                >
+                  {spd}x
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 1. Volume Controls */}
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => triggerMedia('volume_down', '🔉 خفض الصوت')}
+              className="min-h-14 px-2 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-50 font-bold text-sm sm:text-base border-2 border-zinc-600 flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="خفض الصوت Volume Down"
+            >
+              <span aria-hidden="true">🔉</span>
+              <span>خفض</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => triggerMedia('mute', '🔇 كتم الصوت')}
+              className="min-h-14 px-2 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-amber-300 font-bold text-sm sm:text-base border-2 border-zinc-600 flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="كتم الصوت Mute"
+            >
+              <span aria-hidden="true">🔇</span>
+              <span>كتم</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => triggerMedia('volume_up', '🔊 رفع الصوت')}
+              className="min-h-14 px-2 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-50 font-bold text-sm sm:text-base border-2 border-zinc-600 flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="رفع الصوت Volume Up"
+            >
+              <span aria-hidden="true">🔊</span>
+              <span>رفع</span>
+            </button>
+          </div>
+
+          {/* 2. Media Playback: Prev / Play-Pause / Next */}
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => triggerMedia('previous', '⏮️ السابق')}
+              className="min-h-14 px-2 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-100 font-bold text-sm sm:text-base border-2 border-zinc-600 flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="السابق Previous"
+            >
+              <span aria-hidden="true">⏮️</span>
+              <span>السابق</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => triggerMedia('play_pause', '⏯️ تشغيل / إيقاف')}
+              className="min-h-14 px-2 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 active:bg-teal-700 text-white font-bold text-sm sm:text-base border-2 border-teal-300 flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="تشغيل أو إيقاف Play Pause"
+            >
+              <span aria-hidden="true">⏯️</span>
+              <span>تشغيل</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => triggerMedia('next', '⏭️ التالي')}
+              className="min-h-14 px-2 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-100 font-bold text-sm sm:text-base border-2 border-zinc-600 flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="التالي Next"
+            >
+              <span aria-hidden="true">⏭️</span>
+              <span>التالي</span>
+            </button>
+          </div>
+
+          {/* 3. YouTube Quick Controls: Skip Ad + Fullscreen + Seek */}
           <button
             type="button"
-            onPointerDown={() => startContinuousScroll(-70)}
-            onPointerUp={stopContinuousScroll}
-            onPointerLeave={stopContinuousScroll}
-            onPointerCancel={stopContinuousScroll}
-            style={{ touchAction: 'manipulation' }}
-            className="min-h-14 px-2 sm:px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-100 font-bold text-sm sm:text-base border-2 border-zinc-600 flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 transition-colors select-none"
-            aria-label="Scroll Up (Hold for continuous)"
+            onClick={() => triggerYoutube('skip_ad', '⏭️ تخطي الإعلان')}
+            className="w-full min-h-14 px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 active:bg-amber-700 text-white font-bold text-base sm:text-lg border-2 border-amber-300 flex items-center justify-center gap-2 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+            aria-label="تخطي إعلان يوتيوب Skip Ad"
           >
-            <span className="text-lg sm:text-xl" aria-hidden="true">
-              ▲
-            </span>
-            <span>أعلى</span>
+            <span aria-hidden="true">⏭️</span>
+            <span>تخطي الإعلان (Skip Ad)</span>
           </button>
 
-          <button
-            type="button"
-            onPointerDown={() => startContinuousScroll(70)}
-            onPointerUp={stopContinuousScroll}
-            onPointerLeave={stopContinuousScroll}
-            onPointerCancel={stopContinuousScroll}
-            style={{ touchAction: 'manipulation' }}
-            className="min-h-14 px-2 sm:px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-100 font-bold text-sm sm:text-base border-2 border-zinc-600 flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 transition-colors select-none"
-            aria-label="Scroll Down (Hold for continuous)"
-          >
-            <span className="text-lg sm:text-xl" aria-hidden="true">
-              ▼
-            </span>
-            <span>أسفل</span>
-          </button>
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => triggerYoutube('rewind', '⏪ -10 ثوانٍ')}
+              className="min-h-14 px-2 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-100 font-bold text-sm border-2 border-zinc-600 flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="تأخير 10 ثوانٍ"
+            >
+              <span aria-hidden="true">⏪</span>
+              <span>-10ث</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={handleCloseTab}
-            style={{ touchAction: 'manipulation' }}
-            className="min-h-14 px-2 sm:px-4 py-2.5 rounded-xl bg-rose-950/80 hover:bg-rose-900/90 active:bg-rose-800 text-rose-200 font-bold text-sm sm:text-base border-2 border-rose-700/80 flex items-center justify-center gap-1.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 transition-colors select-none"
-            aria-label="Close Active Browser Tab (Ctrl+W)"
-          >
-            <span className="text-lg sm:text-xl" aria-hidden="true">
-              ✕
-            </span>
-            <span>قفل التاب</span>
-          </button>
-        </section>
+            <button
+              type="button"
+              onClick={() => triggerYoutube('fullscreen', '⛶ ملء الشاشة')}
+              className="min-h-14 px-2 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-50 font-bold text-sm border-2 border-zinc-600 flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="ملء الشاشة Fullscreen"
+            >
+              <span aria-hidden="true">⛶</span>
+              <span>شاشة</span>
+            </button>
 
-        {/* Large Click Buttons Row (WCAG AAA >= 56px) */}
-        <section
-          aria-label="Mouse Click Action Buttons"
-          className="grid grid-cols-3 gap-2 sm:gap-3"
-          style={{ touchAction: 'manipulation' }}
-        >
-          <button
-            type="button"
-            onClick={() => triggerClick('left')}
-            style={{ touchAction: 'manipulation' }}
-            className="min-h-14 sm:min-h-16 px-3 sm:px-4 py-3 rounded-xl bg-teal-600 hover:bg-teal-500 active:bg-teal-700 text-white font-bold text-base sm:text-xl border-2 border-teal-300 flex items-center justify-center gap-1.5 sm:gap-2 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 transition-colors"
-            aria-label="Left Click"
-          >
-            <span className="text-xl sm:text-2xl" aria-hidden="true">
-              👆
-            </span>
-            <span>كليك يسار</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => triggerYoutube('forward', '⏩ +10 ثوانٍ')}
+              className="min-h-14 px-2 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-100 font-bold text-sm border-2 border-zinc-600 flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="تقديم 10 ثوانٍ"
+            >
+              <span aria-hidden="true">⏩</span>
+              <span>+10ث</span>
+            </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={triggerDoubleClick}
-            style={{ touchAction: 'manipulation' }}
-            className="min-h-14 sm:min-h-16 px-3 sm:px-4 py-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-100 font-bold text-base sm:text-xl border-2 border-zinc-600 flex items-center justify-center gap-1.5 sm:gap-2 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 transition-colors"
-            aria-label="Double Click"
-          >
-            <span className="text-xl sm:text-2xl" aria-hidden="true">
-              ✌️
-            </span>
-            <span>دبل كليك</span>
-          </button>
+          {/* 4. System Navigation & Shortcuts */}
+          <div className="grid grid-cols-4 gap-2">
+            <button
+              type="button"
+              onClick={() => triggerSystem('browser_back', '⬅️ رجوع')}
+              className="min-h-14 px-1.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 active:bg-zinc-700 text-zinc-200 font-bold text-xs sm:text-sm border-2 border-zinc-700 flex flex-col items-center justify-center gap-0.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="رجوع Browser Back"
+            >
+              <span aria-hidden="true">⬅️</span>
+              <span>رجوع</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => triggerClick('right')}
-            style={{ touchAction: 'manipulation' }}
-            className="min-h-14 sm:min-h-16 px-3 sm:px-4 py-3 rounded-xl bg-zinc-800 hover:bg-zinc-700 active:bg-zinc-600 text-zinc-100 font-bold text-base sm:text-xl border-2 border-zinc-600 flex items-center justify-center gap-1.5 sm:gap-2 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 transition-colors"
-            aria-label="Right Click"
-          >
-            <span className="text-xl sm:text-2xl" aria-hidden="true">
-              👉
-            </span>
-            <span>كليك يمين</span>
-          </button>
-        </section>
+            <button
+              type="button"
+              onClick={() => triggerSystem('switch_window', '🔄 تبديل نافذة')}
+              className="min-h-14 px-1.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 active:bg-zinc-700 text-zinc-200 font-bold text-xs sm:text-sm border-2 border-zinc-700 flex flex-col items-center justify-center gap-0.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="تبديل النافذة Alt Tab"
+            >
+              <span aria-hidden="true">🔄</span>
+              <span>نوافذ</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => triggerSystem('backspace', '⌫ مسح')}
+              className="min-h-14 px-1.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 active:bg-zinc-700 text-zinc-200 font-bold text-xs sm:text-sm border-2 border-zinc-700 flex flex-col items-center justify-center gap-0.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="مسح Backspace"
+            >
+              <span aria-hidden="true">⌫</span>
+              <span>مسح</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => triggerSystem('enter', '↵ Enter')}
+              className="min-h-14 px-1.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 active:bg-zinc-700 text-teal-300 font-bold text-xs sm:text-sm border-2 border-zinc-700 flex flex-col items-center justify-center gap-0.5 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 transition-colors duration-150"
+              aria-label="إدخال Enter"
+            >
+              <span aria-hidden="true">↵</span>
+              <span>Enter</span>
+            </button>
+          </div>
+        </div>
       </div>
-    </div>
+    </section>
   );
 }

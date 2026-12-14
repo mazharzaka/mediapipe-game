@@ -52,6 +52,8 @@ app.use((req, res, next) => {
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: env.CORS_ORIGIN },
+  pingTimeout: 60000,
+  pingInterval: 25000,
 });
 
 // Attach all socket handlers (Touchpad, Remote, Face tracking, AI Agent)
@@ -67,6 +69,7 @@ server.listen(env.PORT, '0.0.0.0', () => {
   console.log(`[Server] Assistive System Backend running:`);
   console.log(`Local:   http://localhost:${env.PORT}`);
   console.log(`Network: ${networkUrl}`);
+  console.log(`📱 Open on Phone: ${networkUrl}`);
   console.log(`==================================================\n`);
 
   try {
