@@ -1,3 +1,132 @@
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { fileURLToPath } from "url";
+import { getAlias } from "./memoryStore.js";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ALIASES_FILE_PATH = path.resolve(__dirname, "../data/aliases.json");
+
+function pickReply(options) {
+  return options[Math.floor(Math.random() * options.length)];
+}
+
+const DEFAULT_ALIASES = {
+  erp: {
+    url: "https://erp.example.com",
+    path: "",
+  },
+};
+
+function resolveTelegramTarget() {
+  const localApp = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const appData = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+  const progFiles = process.env.ProgramFiles || "C:\\Program Files";
+
+  const candidates = [
+    path.join(appData, "Telegram Desktop", "Telegram.exe"),
+    path.join(localApp, "Telegram Desktop", "Telegram.exe"),
+    path.join(progFiles, "Telegram Desktop", "Telegram.exe"),
+  ];
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return {
+        type: "executable",
+        executable: candidate,
+        appName: "Telegram",
+        tokensUsed: 0,
+        reply: "فتحتلك تيليجرام يا باشا.",
+      };
+    }
+  }
+
+  return {
+    type: "url",
+    url: "https://web.telegram.org",
+    tokensUsed: 0,
+    reply: "فتحتلك تيليجرام ويب يا باشا.",
+  };
+}
+
+function loadOrInitAliases() {
+  try {
+    const dataDir = path.dirname(ALIASES_FILE_PATH);
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    if (!fs.existsSync(ALIASES_FILE_PATH)) {
+      fs.writeFileSync(ALIASES_FILE_PATH, JSON.stringify(DEFAULT_ALIASES, null, 2), "utf8");
+      return DEFAULT_ALIASES;
+    }
+    const raw = fs.readFileSync(ALIASES_FILE_PATH, "utf8");
+    return JSON.parse(raw);
+  } catch {
+    return DEFAULT_ALIASES;
+  }
+}
+
+function resolveErpTarget() {
+  const envUrl = (process.env.ERP_URL || "").trim();
+  if (envUrl) {
+    return {
+      type: "url",
+      url: envUrl,
+      tokensUsed: 0,
+      reply: "فتحتلك نظام الـ ERP يا باشا.",
+    };
+  }
+
+  const envPath = (process.env.ERP_PATH || "").trim();
+  if (envPath) {
+    return {
+      type: "executable",
+      executable: envPath,
+      appName: "ERP",
+      tokensUsed: 0,
+      reply: "فتحتلك نظام الـ ERP يا باشا.",
+    };
+  }
+
+  const aliases = loadOrInitAliases();
+  const erpAlias = aliases?.erp;
+  if (typeof erpAlias === "string" && erpAlias.trim()) {
+    const val = erpAlias.trim();
+    if (/^https?:\/\//i.test(val)) {
+      return { type: "url", url: val, tokensUsed: 0, reply: "فتحتلك نظام الـ ERP يا باشا." };
+    }
+    return { type: "executable", executable: val, appName: "ERP", tokensUsed: 0, reply: "فتحتلك نظام الـ ERP يا باشا." };
+  }
+
+  if (erpAlias && typeof erpAlias === "object") {
+    if (erpAlias.path && String(erpAlias.path).trim()) {
+      return {
+        type: "executable",
+        executable: String(erpAlias.path).trim(),
+        appName: "ERP",
+        tokensUsed: 0,
+        reply: "فتحتلك نظام الـ ERP يا باشا.",
+      };
+    }
+    if (erpAlias.url && String(erpAlias.url).trim()) {
+      return {
+        type: "url",
+        url: String(erpAlias.url).trim(),
+        tokensUsed: 0,
+        reply: "فتحتلك نظام الـ ERP يا باشا.",
+      };
+    }
+  }
+
+  return {
+    type: "url",
+    url: DEFAULT_ALIASES.erp.url,
+    tokensUsed: 0,
+    reply: "فتحتلك نظام الـ ERP يا باشا.",
+  };
+}
+
 /**
  * ZAZA (ظاظا) Wake-Word Normalization & Zero-Token Local Fast Path
  * Handles all Egyptian Arabic & English phonetic variations of ZAZA
@@ -64,124 +193,676 @@ export function stripWakeWord(text) {
   return trimmed;
 }
 
+function buildAliasFastPathMatch(aliasRow) {
+  if (!aliasRow || !aliasRow.target_value) return null;
+  const aliasName = aliasRow.alias;
+  const tType = String(aliasRow.target_type || "auto").toLowerCase().trim();
+  const tVal = String(aliasRow.target_value).trim();
+  const reply = aliasRow.reply_text || `فتحتلك ${aliasName} يا باشا.`;
+
+  // Allow environment variable overrides specifically for default "erp" alias if set
+  if (aliasName === "erp" || aliasName === "ايه ار بي") {
+    const envUrl = (process.env.ERP_URL || "").trim();
+    const envPath = (process.env.ERP_PATH || "").trim();
+    if (envUrl && tVal === "https://erp.example.com") {
+      return { type: "url", url: envUrl, alias: aliasName, tokensUsed: 0, reply };
+    }
+    if (envPath && tVal === "https://erp.example.com") {
+      return {
+        type: "executable",
+        executable: envPath,
+        appName: "ERP",
+        alias: aliasName,
+        tokensUsed: 0,
+        reply,
+      };
+    }
+  }
+
+  if (tType === "url" || (tType === "auto" && /^https?:\/\//i.test(tVal))) {
+    return { type: "url", url: tVal, alias: aliasName, tokensUsed: 0, reply };
+  }
+  if (tType === "app") {
+    return { type: "app", appName: tVal, alias: aliasName, tokensUsed: 0, reply };
+  }
+  if (tType === "executable" || (tType === "auto" && /\.exe$/i.test(tVal))) {
+    return {
+      type: "executable",
+      executable: tVal,
+      appName: aliasName,
+      alias: aliasName,
+      tokensUsed: 0,
+      reply,
+    };
+  }
+  if (tType === "powershell") {
+    return { type: "powershell", script: tVal, alias: aliasName, tokensUsed: 0, reply };
+  }
+  // "file" or "folder" or fallback path
+  return { type: "folder", path: tVal, alias: aliasName, tokensUsed: 0, reply };
+}
+
+function matchUserAliasCommand(lower) {
+  // 1. Verb-first ("افتح X", "شغل X", "هات X", "open X", "run X")
+  let candidate = null;
+  const verbMatch = lower.match(/^(?:افتح|شغل|هات|جيب|open|run|launch)\s+(.+)$/i);
+  if (verbMatch) {
+    candidate = verbMatch[1].replace(/^ال\s+/, "ال").trim();
+  } else {
+    // 2. Noun-first ("X افتحه", "X شغله")
+    const nounMatch = lower.match(/^(.+?)\s+(?:افتحه|افتحها|شغله|شغلها|افتح|شغل)$/i);
+    if (nounMatch) {
+      candidate = nounMatch[1].replace(/^ال\s+/, "ال").trim();
+    }
+  }
+
+  if (candidate) {
+    const aliasRow = getAlias(candidate);
+    if (aliasRow) {
+      return buildAliasFastPathMatch(aliasRow);
+    }
+  }
+
+  // 3. Direct bare alias phrase if explicitly saved in user_aliases
+  const directRow = getAlias(lower);
+  if (directRow) {
+    return buildAliasFastPathMatch(directRow);
+  }
+
+  return null;
+}
+
+export const GREETING_FAST_REPLIES = [
+  "أهلاً بيك يا ريس، أؤمرني!",
+  "إزيك يا هندسة، تحت أمرك!",
+  "أهلاً يا باشا، معاك ظاظا، عايزني أعمل إيه؟",
+  "ألو يا كبير، سامعك كويس، قولّي طلبك.",
+  "وعليكم السلام يا باشا، إزاي أقدر أساعدك؟",
+];
+
+export const UNCLEAR_SPEECH_REPLIES = [
+  "الصوت مكنش واضح أوي يا ريس، ممكن تقول تاني؟",
+  "مسمعتكش كويس يا هندسة، تقصد إيه؟",
+  "معلش الصوت مكنش واضح، ممكن تعيد طلبك تاني؟",
+];
+
+const ARABIC_SPOKEN_LETTER_NAMES = new Set([
+  "الف", "همزه", "باء", "به", "تاء", "ته", "ثاء", "ثه",
+  "جيم", "حاء", "خاء", "دال", "ذال", "راء", "ره", "زاي", "زين",
+  "سين", "شين", "صاد", "ضاد", "طاء", "طه", "ظاء", "عين", "غين",
+  "فاء", "فه", "قاف", "كاف", "لام", "ميم", "نون", "هاء", "هه",
+  "واو", "ياء", "يه",
+]);
+
+const NOISE_STOP_PARTICLES = new Set([
+  "في", "من", "علي", "على", "عن", "الي", "الى", "مع", "ده", "دي",
+  "دول", "اللي", "ان", "ما", "لا", "بس", "كل", "اي", "ال", "و", "ف", "ب", "او",
+]);
+
+const VALID_COMMAND_VERB_REGEX =
+  /(?:^|\s)[وفب]?(?:افتح|شغل|ابدا|خش|ادخل|روح|وديني|هات|جيب|حمل|نزل|سطب|اقفل|قفل|اغلق|اطفي|طفي|وقف|ستوب|بوز|كمل|اقتل|انهي|موت|الغي|امسح|احذف|حذف|شيل|فرغ|خلصت|خلصنا|خلاص|كفايه|علي|زود|ارفع|وطي|قلل|اكتم|ميوت|فك|التالي|السابق|قدم|رجع|انزل|اطلع|طلع|سكرول|كبر|صغر|زوم|اظهر|اخفي|اعمل|انشئ|كريت|عدل|غير|حدث|خلي|حط|اكتب|سجل|ضف|ضيف|احفظ|سيب|اقرا|بص|شوف|افحص|راجع|دور|ابحث|بحث|سرش|لخص|ترجم|اشرح|احسب|وريني|اعرض|فرجني|قول|كلم|ساعد|نفذ|جرب|رتب|نظم|انسخ|الصق|ارسل|ابعت|رستر|لوك|سليب)(?:ه|ها|هم|لي|لنا|ني|ك)?(?=\s|$)|(?:^|\s)(?:open|run|launch|start|play|pause|resume|stop|close|quit|exit|kill|delete|remove|cancel|mute|unmute|next|prev|previous|scroll|zoom|minimize|maximize|create|make|edit|update|write|read|summarize|search|find|check|show|list|tell|execute|lock|sleep|restart|shutdown|click)(?=\s|$)/i;
+
+const VALID_INTERROGATIVE_REGEX =
+  /(?:^|\s)(?:ايه|كام|كم|فين|امتي|امتا|ازاي|ليه|مين|هل|ماذا|متي|اين|كيف|بكام|سعر|نتيجه|اخبار|طقس|حاله|شايف|شغال|موجود|ولا\s+لا|what|how|where|when|who|why|which)(?=\s|$)/i;
+
+const VALID_SYSTEM_TARGET_REGEX =
+  /(?:^|\s)(?:ال)?(?:صوت|فيديو|يوتيوب|جوجل|فيسبوك|فيس|واتساب|واتس|تيليجرام|تلجرام|لينكد|انستجرام|تويتر|جيت\s*هاب|نتفليكس|شات\s*جي\s*بي\s*تي|متصفح|كروم|ايدج|فايرفوكس|تاب|تبويب|صفحه|موقع|لينك|رابط|شاشه|جهاز|كمبيوتر|حاسوب|لابتوب|ويندوز|سيستم|نظام|رام|رامات|معالج|بروسيسور|بروسيس|عمليه|تيرمنال|تيرمينال|ترمنال|بورت|كود|فيجوال|انتيجرافيتي|انتي\s*جرافيتي|انتي\s*جرافتي|حاسبه|نوتباد|نوت\s*باد|تاسك|مانجر|اعدادات|ملف|ملفات|فولدر|مجلد|شيت|اكسيل|خليه|ديسكتوب|مكتب|مستندات|دوكيومنتس|تنزيلات|داونلودز|صور|مكبر|عدسه|يمين|شمال|يسار|فوق|تحت|قدامك|قدامي|اول|تاني|ثاني|تالت|ثالث|بعده|قبله|ساعه|وقت|نوافذ|ماتش|ملخص|اغنيه|موسيقي|قران|سوره|فيلم|مسلسل|حلقه|حلقات|كورس|لعبه|توكنز|توكن|تقرير|تقارير|فاتوره|فواتير|ميزانيه|مرتبات|مصروفات|كرفان|بوك|تيست|ريستارت)(?=\s|$)|(?:\.(?:xlsx|xls|csv|pdf|txt|docx|doc|pptx|json|exe|md)\b)|(?:^|\s)(?:youtube|google|facebook|whatsapp|telegram|linkedin|github|chatgpt|chrome|browser|tab|screen|window|desktop|documents|downloads|pictures|settings|excel|vscode|antigravity|terminal|cmd|powershell|calculator|calc|notepad|taskmgr|port|cpu|ram|erp)(?=\s|$)/i;
+
+/**
+ * Detects garbled, truncated, or meaningless microphone noise transcripts
+ * (e.g. "صدام", "الف لام ميم ط", "خادم المط", disconnected letters, vocal fillers)
+ * while preserving contextual commands ("خلاص اقفله", "اقفلها"), questions ("الساعة كام"),
+ * and system/app/file directives.
+ */
+export function isUnclearOrNoisySpeech(normalizedLower) {
+  if (!normalizedLower || typeof normalizedLower !== "string") return false;
+  const text = normalizedLower.replace(/[ى]/g, "ي").replace(/\s+/g, " ").trim();
+  if (!text) return false;
+
+  // 1. Pure vocal filler sounds or single isolated character ("ط", "ممم", "اااه", "همم")
+  if (
+    text.length <= 1 ||
+    /^(?:ا+|م+|ه+|و+|ي+|اه+|هم+|ام+|مم+|اا+|uh+|um+|hmm+)$/i.test(text)
+  ) {
+    return true;
+  }
+
+  const words = text.split(/\s+/).filter(Boolean);
+
+  // 2. Disconnected characters or spoken Arabic letter sequences (e.g. "الف لام ميم ط", "ب ت ث")
+  const letterTokens = words.filter(
+    (w) => w.length === 1 || ARABIC_SPOKEN_LETTER_NAMES.has(w)
+  );
+  if (
+    words.length >= 2 &&
+    letterTokens.length >= 2 &&
+    letterTokens.length / words.length >= 0.6
+  ) {
+    return true;
+  }
+
+  // 3. Check for any actionable command verb, interrogative/question word, or known OS/domain target
+  const hasCommandVerb = VALID_COMMAND_VERB_REGEX.test(text);
+  const hasInterrogative = VALID_INTERROGATIVE_REGEX.test(text);
+  const hasSystemTarget = VALID_SYSTEM_TARGET_REGEX.test(text);
+
+  if (hasCommandVerb || hasInterrogative || hasSystemTarget) {
+    return false;
+  }
+
+  // 4. Ambiguous single word or very short phrase (<= 3 words, or <= 2 content words) with zero intent signals
+  const contentWords = words.filter((w) => !NOISE_STOP_PARTICLES.has(w));
+  if (words.length <= 3 || contentWords.length <= 2) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Zero-Token Local Fast Path Matcher:
- * Matches direct single-intent media, volume & scroll commands in Egyptian Arabic / English
- * without consuming any Gemini or Groq API quota (< 10ms, 0 tokens).
+ * Matches greetings, user_aliases, unclear/noisy mic transcripts, and deterministic single-intent
+ * literal media/OS commands without consuming any Gemini or Groq API quota (< 10ms, 0 tokens).
+ * Context-dependent or open colloquial phrases pass directly to the LLM with [Active Context].
  */
-export function matchZeroTokenFastPath(rawPrompt) {
+export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
   if (!rawPrompt || typeof rawPrompt !== "string") return null;
+  const rawTrimmed = rawPrompt.trim();
+  if (!rawTrimmed) return null;
 
-  // Strip optional ZAZA wake word first before diacritic/alef normalization
-  let cleaned = stripWakeWord(rawPrompt)
+  // 0a. Zero-Token Greeting & Wake-Word-Only Filter
+  const rawNorm = rawTrimmed
     .replace(/[\u064B-\u065F\u0640]/g, "")
     .replace(/[أإآ]/g, "ا")
     .replace(/[ة]/g, "ه")
-    .replace(/[؟?!.,،]+/g, " ")
-    .replace(/\b(?:لو\s*سمحت|بعد\s*اذنك|من\s*فضلك|يا\s*باشا|يا\s*برنس|يا\s*كبير|يا\s*صاحبي|دلوقتي|حالا)\b/gi, "")
+    .replace(/[؟?!.,،؛:"'()\[\]{}]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+
+  if (
+    rawNorm &&
+    (/^(?:الو|ازيك(?:\s+عامل\s+ايه)?|عامل\s+ايه|اخبارك\s+ايه|سلام\s+عليكم|السلام\s+عليكم|صباح\s+(?:الخير|الفل)|مساء\s+(?:الخير|الفل)|يا\s*ظاظا|ظاظا|تست|test|hello|hi|hey)$/i.test(
+      rawNorm
+    ) ||
+      (hasWakeWord(rawTrimmed) && stripWakeWord(rawTrimmed) === ""))
+  ) {
+    return {
+      type: "greeting",
+      tokensUsed: 0,
+      reply: pickReply(GREETING_FAST_REPLIES),
+    };
+  }
+
+  // Strip optional ZAZA wake word first before diacritic/alef normalization
+  let cleaned = stripWakeWord(rawTrimmed)
+    .replace(/[\u064B-\u065F\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/[ة]/g, "ه")
+    .replace(/[؟?!.,،؛:"'()\[\]{}]+/g, " ")
+    .replace(
+      /(?<=^|\s)(?:لي|لنا|لو\s*سمحت|بعد\s*اذنك|من\s*فضلك|ممكن|يا\s*ريس|يا\s*باشا|يا\s*هندسه|يا\s*كبير|يا\s*بطل|يا\s*برنس|يا\s*صاحبي|يا\s*ظاظا|حالا|دلوقتي)(?=\s|$)/gi,
+      " "
+    )
     .replace(/\s+/g, " ")
     .trim();
 
-  if (!cleaned) return null;
+  // If the transcript only contained truncated politeness words ("لو سمحت يا ريس...") with no command
+  if (!cleaned) {
+    return {
+      type: "unclear_speech",
+      tokensUsed: 0,
+      reply: pickReply(UNCLEAR_SPEECH_REPLIES),
+    };
+  }
 
-  // Do NOT hijack compound multi-step commands (e.g. "شغل ملخص ماتش وعلي الصوت")
-  if (/\s+و(?:شغل|افتح|اقفل|اعمل|جيب|هات|بص)\b/i.test(cleaned)) {
+  // Normalize extra "الـ" on known site names
+  const siteAlMap = {
+    "اليوتيوب": "يوتيوب",
+    "الفيسبوك": "فيسبوك",
+    "الفيس بوك": "فيسبوك",
+    "الجوجل": "جوجل",
+    "الواتساب": "واتساب",
+    "الانستجرام": "انستجرام",
+    "التويتر": "تويتر",
+    "اللينكد ان": "لينكد ان",
+    "الجيت هاب": "جيت هاب",
+    "النتفليكس": "نتفليكس",
+  };
+  for (const [k, v] of Object.entries(siteAlMap)) {
+    if (cleaned.includes(k)) {
+      cleaned = cleaned.replaceAll(k, v);
+    }
+  }
+
+  // Do NOT hijack compound/composite multi-step commands (e.g. "شغل ملخص ماتش وعلي الصوت", "افتح ... وبعدين ...")
+  if (
+    /(?:^|\s)(?:وبعدين|بعدين|ثم|وقولي|وقول\s+لي)(?:\s|$)|\s+و(?:شغل|افتح|اقفل|قفل|اعمل|انشئ|جيب|هات|بص|شوف|افحص|اقرا|لخص|عدل|حدث|اكتب|سجل|امسح|احذف|علي|وطي|اكتم)(?:ه|ها|هم|لي|لنا|ني)?(?:\s|$)/i.test(
+      cleaned
+    )
+  ) {
     return null;
   }
 
-  // 1. Volume Up: علي شوية / علي الصوت / زود الصوت / ارفع الصوت (7 consecutive pulses = ~14%)
-  if (
-    /^(?:علي|عالي|زود|ارفع)(?:\s+(?:لي|لنا))?(?:\s+الصوت)?(?:\s+(?:شويه|كمان|اكتر|سنه|قوي|حبه|بسيطه))*$/i.test(
-      cleaned,
-    ) &&
-    (/(?:الصوت|شويه|كمان|اكتر|سنه|قوي|حبه|بسيطه)/i.test(cleaned) ||
-      /^(?:علي|ارفع|زود)$/i.test(cleaned))
-  ) {
-    const isStrong = /كمان|اكتر|قوي/.test(cleaned);
+  const lower = cleaned.toLowerCase();
+
+  // 0b. Check SQLite user_aliases first (0 tokens, literal saved aliases only)
+  const aliasMatch = matchUserAliasCommand(lower);
+  if (aliasMatch) {
+    return aliasMatch;
+  }
+
+  // 0c. Noise / Unclear Speech Gate (0 tokens — blocks garbled mic inputs before Semantic Router)
+  if (isUnclearOrNoisySpeech(lower)) {
+    return {
+      type: "unclear_speech",
+      tokensUsed: 0,
+      reply: pickReply(UNCLEAR_SPEECH_REPLIES),
+    };
+  }
+
+  // 1. Volume Up
+  if (["علي الصوت", "علي", "زود الصوت", "ارفع الصوت", "علي شويه", "علي الصوت شويه"].includes(lower)) {
     return {
       type: "media",
       action: "volume_up",
-      repeat: isStrong ? 10 : 7,
+      repeat: 7,
       tokensUsed: 0,
-      reply: "🔊 علّيتلك الصوت فوراً يا باشا (+14% مسار محلي مجاني).",
+      reply: pickReply(["علّيتلك الصوت يا ريس.", "تمام يا هندسة، رفعت الصوت.", "عيوني ليك، الصوت أعلى دلوقتي.", "حاضر يا باشا، زوّدتلك الصوت."]),
     };
   }
 
-  // 2. Volume Down: وطي شوية / وطي الصوت / قلل الصوت / نزل الصوت / اخفض الصوت / هدي الصوت
-  if (
-    /^(?:وطي|واطي|قلل|نزل|اخفض|هدي)(?:\s+(?:لي|لنا))?(?:\s+الصوت)?(?:\s+(?:شويه|كمان|سنه|خالص|حبه|بسيطه))*$/i.test(
-      cleaned,
-    ) &&
-    (/(?:الصوت|شويه|كمان|سنه|خالص|حبه|بسيطه)/i.test(cleaned) ||
-      /^(?:وطي|قلل|اخفض|هدي)$/i.test(cleaned))
-  ) {
-    const isStrong = /كمان|خالص/.test(cleaned);
+  // 2. Volume Down
+  if (["وطي الصوت", "وطي", "قلل الصوت", "نزل الصوت", "وطي شويه", "وطي الصوت شويه"].includes(lower)) {
     return {
       type: "media",
       action: "volume_down",
-      repeat: isStrong ? 10 : 7,
+      repeat: 7,
       tokensUsed: 0,
-      reply: "🔉 وطّيتلك الصوت فوراً يا باشا (-14% مسار محلي مجاني).",
+      reply: pickReply(["وطّيتلك الصوت يا ريس.", "تمام يا هندسة، قللت الصوت.", "عيوني ليك، الصوت أهدى دلوقتي.", "حاضر يا باشا، نزّلتلك الصوت."]),
     };
   }
 
-  // 3. Mute / Unmute: اعمل ميوت / اكتم الصوت / ميوت
-  if (/^(?:(?:اعمل\s+)?ميوت|اكتم(?:\s+الصوت)?|كتم\s+الصوت|mute)$/i.test(cleaned)) {
+  // 3. Mute / Unmute
+  if (["ميوت", "اعمل ميوت", "اكتم الصوت", "اكتم", "mute"].includes(lower)) {
     return {
       type: "media",
       action: "mute",
       repeat: 1,
       tokensUsed: 0,
-      reply: "🔇 تم كتم/إلغاء كتم الصوت فوراً (مسار محلي مجاني).",
+      reply: pickReply(["كتمتلك الصوت يا ريس.", "تمام يا هندسة، عملت ميوت.", "عيوني ليك، الصوت مكتوم دلوقتي.", "حاضر يا باشا، قفلت الصوت."]),
     };
   }
 
-  // 4. Play / Pause: وقف الفيديو / شغل الفيديو / بوز / كمل الفيديو
-  if (
-    /^(?:وقف(?:\s+(?:الفيديو|الميديا|التشغيل|الصوت))?|شغل\s+الفيديو|كمل(?:\s+(?:الفيديو|التشغيل))?|استمر|بوز|ستوب|pause|resume)$/i.test(
-      cleaned,
-    )
-  ) {
+  // 4. Quick Media Keys via user32.dll (VK_MEDIA_PLAY_PAUSE 0xB3, NEXT 0xB0, PREV 0xB1)
+  if (["وقف الفيديو", "ايقاف مؤقت", "وقف", "شغل الفيديو", "كمل الفيديو", "كمل", "بوز", "ستوب", "pause", "play", "resume"].includes(lower)) {
     return {
-      type: "media",
+      type: "media_key",
       action: "play_pause",
-      repeat: 1,
+      vkCode: "0xB3",
       tokensUsed: 0,
-      reply: "⏯️ تم إيقاف/تشغيل الفيديو فوراً (مسار محلي مجاني).",
+      reply: pickReply(["تمام يا ريس، ظبطتلك التشغيل.", "عيوني ليك، تم تنفيذ أمر الميديا.", "حاضر يا باشا، نفذتلك الأمر.", "أيوه يا هندسة، تمام دلوقتي."]),
     };
   }
 
-  // 5. Scroll Down: انزل تحت / انزل تحت شوية / سكرول لتحت / نزل الصفحة / scroll down
-  if (
-    /^(?:انزل(?:\s+(?:تحت|لتحت))?|سكرول\s+(?:تحت|لتحت)|نزل\s+الصفحه|scroll\s+down)(?:\s+(?:شويه|كمان|اكتر|سنه))*$/i.test(
-      cleaned,
-    )
-  ) {
+  // 5. Next / Previous video via media keys
+  if (["التالي", "الفيديو اللي بعده", "اللي بعده", "next"].includes(lower)) {
+    return {
+      type: "media_key",
+      action: "next",
+      vkCode: "0xB0",
+      tokensUsed: 0,
+      reply: pickReply(["جبتلك الفيديو اللي بعده يا ريس.", "تمام يا هندسة، نقلت على التالي.", "عيوني ليك، الفيديو اللي بعده شغال.", "حاضر يا باشا، رحنا للي بعده."]),
+    };
+  }
+  if (["السابق", "الفيديو اللي قبله", "اللي قبله", "previous", "prev"].includes(lower)) {
+    return {
+      type: "media_key",
+      action: "previous",
+      vkCode: "0xB1",
+      tokensUsed: 0,
+      reply: pickReply(["رجعتلك للفيديو اللي قبله يا ريس.", "تمام يا هندسة، رجعنا للسابق.", "عيوني ليك، الفيديو اللي قبله شغال.", "حاضر يا باشا، رجعتلك لورا."]),
+    };
+  }
+
+  // 5b. Local Time / Clock (0 tokens)
+  if (["الساعه كام", "الوقت كام", "الساعه كام دلوقتي", "الوقت كام دلوقتي", "الساعه", "what time is it"].includes(lower)) {
+    const nowStr = new Date().toLocaleTimeString("ar-EG", {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    });
+    return {
+      type: "clock",
+      tokensUsed: 0,
+      reply: pickReply([`الساعة دلوقتي ${nowStr} يا ريس.`, `دلوقتي الساعة ${nowStr} يا هندسة.`, `الساعة ${nowStr} حالياً يا باشا.`]),
+    };
+  }
+
+  // 5c. Minimize All Windows
+  if (["نزل كل النوافذ", "صغر كل حاجه", "صغر كل النوافذ", "اظهر سطح المكتب", "minimize all"].includes(lower)) {
+    return {
+      type: "powershell",
+      script: "(New-Object -ComObject Shell.Application).MinimizeAll()",
+      tokensUsed: 0,
+      reply: pickReply(["نزّلتلك كل النوافذ يا ريس.", "تمام يا هندسة، سطح المكتب قدامك.", "عيوني ليك، صغّرتلك كل حاجة.", "حاضر يا باشا، فضّيتلك الشاشة."]),
+    };
+  }
+
+  // 6. Scroll Down / Up
+  if (["انزل تحت", "انزل", "سكرول تحت", "نزل الصفحه", "scroll down"].includes(lower)) {
     return {
       type: "scroll",
       action: "scroll_down",
       direction: "down",
       amount: 5,
       tokensUsed: 0,
-      reply: "⬇️ تم التمرير لأسفل فوراً (مسار محلي مجاني).",
+      reply: "نزلتلك الصفحة لتحت.",
     };
   }
-
-  // 6. Scroll Up: اطلع فوق / اطلع فوق شوية / سكرول لفوق / طلع الصفحة / scroll up
-  if (
-    /^(?:اطلع(?:\s+(?:فوق|لفوق))?|سكرول\s+(?:فوق|لفوق)|طلع\s+الصفحه|scroll\s+up)(?:\s+(?:شويه|كمان|اكتر|سنه))*$/i.test(
-      cleaned,
-    )
-  ) {
+  if (["اطلع فوق", "اطلع", "سكرول فوق", "طلع الصفحه", "scroll up"].includes(lower)) {
     return {
       type: "scroll",
       action: "scroll_up",
       direction: "up",
       amount: 5,
       tokensUsed: 0,
-      reply: "⬆️ تم التمرير لأعلى فوراً (مسار محلي مجاني).",
+      reply: "طلعتلك الصفحة لفوق.",
+    };
+  }
+
+  // 7. Power Commands: Lock Screen & Explicit-Target-Only Shutdown / Restart
+  // Never match bare "اقفل" or pronouns ("اقفله", "اقفلها") as computer power commands.
+  if (["اقفل الشاشه", "اعمل لوك", "لوك", "lock", "lock screen"].includes(lower)) {
+    return {
+      type: "power",
+      action: "lock",
+      tokensUsed: 0,
+      reply: "قفلتلك الشاشة يا باشا.",
+    };
+  }
+  if (
+    [
+      "اقفل الجهاز",
+      "اقفل الكمبيوتر",
+      "اطفي الجهاز",
+      "اطفي الكمبيوتر",
+      "طفي الجهاز",
+      "طفي الكمبيوتر",
+      "ايقاف تشغيل الجهاز",
+      "ايقاف تشغيل الكمبيوتر",
+      "shutdown",
+    ].includes(lower)
+  ) {
+    return {
+      type: "power",
+      action: "shutdown",
+      requiresConfirmation: true,
+      tokensUsed: 0,
+      reply: "أمر إيقاف تشغيل الكمبيوتر يتطلب تأكيدك الصريح أولاً.",
+    };
+  }
+  if (
+    [
+      "اعمل ريستارت للجهاز",
+      "اعمل ريستارت للكمبيوتر",
+      "ريستارت للجهاز",
+      "ريستارت للكمبيوتر",
+      "رستر الجهاز",
+      "رستر الكمبيوتر",
+      "اعاده تشغيل الجهاز",
+      "اعاده تشغيل الكمبيوتر",
+      "restart",
+    ].includes(lower)
+  ) {
+    return {
+      type: "power",
+      action: "restart",
+      requiresConfirmation: true,
+      tokensUsed: 0,
+      reply: "أمر إعادة تشغيل الكمبيوتر يتطلب تأكيدك الصريح أولاً.",
+    };
+  }
+
+  // 8. Simple Browser Tab Commands (requires browser foreground check in socketHandler)
+  if (["اقفل التاب", "قفل التاب", "close tab"].includes(lower)) {
+    return {
+      type: "tab",
+      action: "close_current_tab",
+      requiresBrowserForeground: true,
+      tokensUsed: 0,
+      reply: "قفلتلك التاب يا باشا.",
+    };
+  }
+  if (["تاب جديد", "افتح تاب جديد", "new tab"].includes(lower)) {
+    return {
+      type: "tab",
+      action: "new_tab",
+      requiresBrowserForeground: true,
+      tokensUsed: 0,
+      reply: "فتحتلك تاب جديد.",
+    };
+  }
+
+  // 9. Explicit Port Commands (e.g. "port 3000" or "بورت 3000")
+  if (lower.startsWith("port ") || lower.startsWith("بورت ")) {
+    const portNum = parseInt(lower.split(/\s+/)[1], 10);
+    if (Number.isInteger(portNum) && portNum > 0 && portNum <= 65535) {
+      return {
+        type: "port",
+        port: portNum,
+        tokensUsed: 0,
+        reply: `بشوفلك بورت ${portNum} شغال عليه ايه.`,
+      };
+    }
+  }
+
+  // 10. Open Fixed Apps, Basic Folders, Known Websites, Telegram & ERP (0 tokens)
+  // Supports both verb-first ("افتح / شغل + الاسم") and noun-first ("الاسم + افتحه / افتحها / شغله / شغلها")
+  let openTarget = null;
+  const verbFirstMatch = lower.match(/^(?:افتح|شغل|open)\s+(.+)$/);
+  if (verbFirstMatch) {
+    openTarget = verbFirstMatch[1].trim();
+  } else {
+    const nounFirstMatch = lower.match(/^(.+?)\s+(?:افتحه|افتحها|شغله|شغلها|افتح|شغل)$/);
+    if (nounFirstMatch) {
+      openTarget = nounFirstMatch[1].trim();
+    }
+  }
+
+  if (openTarget) {
+    // Strip optional leading "على" if someone says "افتح على جوجل"
+    const target = openTarget.replace(/^ال\s+/, "ال").trim();
+
+    const appMap = {
+      "في اس كود": "VS Code",
+      "الكود": "VS Code",
+      "vs code": "VS Code",
+      "vscode": "VS Code",
+      "انتيجرافيتي": "Antigravity",
+      "انتي جرافيتي": "Antigravity",
+      "antigravity": "Antigravity",
+      "كروم": "Chrome",
+      "جوجل كروم": "Chrome",
+      "chrome": "Chrome",
+      "تيرمينال": "Terminal",
+      "التيرمينال": "Terminal",
+      "terminal": "Terminal",
+      "حاسبه": "Calculator",
+      "الحاسبه": "Calculator",
+      "اله حاسبه": "Calculator",
+      "الاله الحاسبه": "Calculator",
+      "calculator": "Calculator",
+      "calc": "Calculator",
+      "ملفات": "Explorer",
+      "الملفات": "Explorer",
+      "explorer": "Explorer",
+      "نوتباد": "Notepad",
+      "النوتباد": "Notepad",
+      "نوت باد": "Notepad",
+      "النوت باد": "Notepad",
+      "notepad": "Notepad",
+    };
+    if (appMap[target]) {
+      return {
+        type: "app",
+        appName: appMap[target],
+        tokensUsed: 0,
+        reply: pickReply([
+          `فتحتلك ${appMap[target]} يا ريس.`,
+          `أيوه يا هندسة، ${appMap[target]} شغال دلوقتي.`,
+          `تمام يا باشا، فتحتلك ${appMap[target]} حالاً.`,
+          `عيوني ليك، ${appMap[target]} جاهز قدامك.`,
+        ]),
+      };
+    }
+
+    const shellOpenMap = {
+      "اعدادات": { target: "ms-settings:", label: "الإعدادات" },
+      "الاعدادات": { target: "ms-settings:", label: "الإعدادات" },
+      "settings": { target: "ms-settings:", label: "Settings" },
+      "مستندات": { target: "shell:MyDocuments", label: "المستندات" },
+      "المستندات": { target: "shell:MyDocuments", label: "المستندات" },
+      "دوكيومنتس": { target: "shell:MyDocuments", label: "المستندات" },
+      "الدوكيومنتس": { target: "shell:MyDocuments", label: "المستندات" },
+      "documents": { target: "shell:MyDocuments", label: "Documents" },
+      "صور": { target: "shell:MyPictures", label: "الصور" },
+      "الصور": { target: "shell:MyPictures", label: "الصور" },
+      "pictures": { target: "shell:MyPictures", label: "Pictures" },
+    };
+    if (shellOpenMap[target]) {
+      return {
+        type: "shell_open",
+        target: shellOpenMap[target].target,
+        tokensUsed: 0,
+        reply: pickReply([
+          `فتحتلك ${shellOpenMap[target].label} يا ريس.`,
+          `تمام يا هندسة، ${shellOpenMap[target].label} قدامك دلوقتي.`,
+          `عيوني ليك، فتحتلك ${shellOpenMap[target].label} حالاً.`,
+          `حاضر يا باشا، ${shellOpenMap[target].label} مفتوحة.`,
+        ]),
+      };
+    }
+
+    const execMap = {
+      "تاسك مانجر": { executable: "taskmgr.exe", appName: "Task Manager", label: "مدير المهام" },
+      "التاسك مانجر": { executable: "taskmgr.exe", appName: "Task Manager", label: "مدير المهام" },
+      "مدير المهام": { executable: "taskmgr.exe", appName: "Task Manager", label: "مدير المهام" },
+      "task manager": { executable: "taskmgr.exe", appName: "Task Manager", label: "Task Manager" },
+      "taskmgr": { executable: "taskmgr.exe", appName: "Task Manager", label: "Task Manager" },
+    };
+    if (execMap[target]) {
+      return {
+        type: "executable",
+        executable: execMap[target].executable,
+        appName: execMap[target].appName,
+        tokensUsed: 0,
+        reply: `فتحتلك ${execMap[target].label} يا باشا.`,
+      };
+    }
+
+    if (["تيليجرام", "التيليجرام", "تلجرام", "التلجرام", "telegram"].includes(target)) {
+      return resolveTelegramTarget();
+    }
+
+    if (["erp", "الerp", "ال erp", "ايه ار بي", "الايه ار بي"].includes(target)) {
+      return resolveErpTarget();
+    }
+
+    const folderMap = {
+      "ديسكتوب": { path: path.join(os.homedir(), "Desktop"), label: "الديسكتوب" },
+      "الديسكتوب": { path: path.join(os.homedir(), "Desktop"), label: "الديسكتوب" },
+      "سطح المكتب": { path: path.join(os.homedir(), "Desktop"), label: "سطح المكتب" },
+      "desktop": { path: path.join(os.homedir(), "Desktop"), label: "Desktop" },
+      "داونلودز": { path: path.join(os.homedir(), "Downloads"), label: "التنزيلات" },
+      "الداونلودز": { path: path.join(os.homedir(), "Downloads"), label: "التنزيلات" },
+      "تنزيلات": { path: path.join(os.homedir(), "Downloads"), label: "التنزيلات" },
+      "التنزيلات": { path: path.join(os.homedir(), "Downloads"), label: "التنزيلات" },
+      "downloads": { path: path.join(os.homedir(), "Downloads"), label: "Downloads" },
+    };
+    if (folderMap[target]) {
+      return {
+        type: "folder",
+        path: folderMap[target].path,
+        tokensUsed: 0,
+        reply: `فتحتلك ${folderMap[target].label} يا باشا.`,
+      };
+    }
+
+    const urlMap = {
+      "يوتيوب": "https://www.youtube.com",
+      "youtube": "https://www.youtube.com",
+      "جوجل": "https://www.google.com",
+      "google": "https://www.google.com",
+      "فيسبوك": "https://www.facebook.com",
+      "facebook": "https://www.facebook.com",
+      "لينكد ان": "https://www.linkedin.com",
+      "linkedin": "https://www.linkedin.com",
+      "جيت هاب": "https://github.com",
+      "github": "https://github.com",
+      "شات جي بي تي": "https://chatgpt.com",
+      "chatgpt": "https://chatgpt.com",
+      "واتساب": "https://web.whatsapp.com",
+      "whatsapp": "https://web.whatsapp.com",
+    };
+    const hasSearchOrVideoIntent =
+      /(?:ابحث|بحث|دور|فيديو|حلقات|حلقه|ماتش|اغنيه|قران|فيلم|مسلسل|سعر|كام|اخبار|search|watch|play)/i.test(
+        lower
+      );
+    if (!hasSearchOrVideoIntent && urlMap[target]) {
+      return {
+        type: "url",
+        url: urlMap[target],
+        tokensUsed: 0,
+        reply: pickReply([
+          `فتحتلك ${target} يا ريس.`,
+          `تمام يا هندسة، ${target} قدامك دلوقتي.`,
+          `عيوني ليك، فتحتلك ${target} حالاً.`,
+          `حاضر يا باشا، ${target} فتح معاك.`,
+        ]),
+      };
+    }
+  }
+
+  // Time & Date FastPath (0 tokens)
+  if (
+    /^(?:هي |هو )?(?:الساعه كام|الساعة كام|كام الساعه|كام الساعة|الوقت كام|الوقت الحالي|التاريخ النهارده|تاريخ النهارده|النهارده كام|النهارده ايه)(?:\s+دلوقتي)?$/i.test(
+      rawNorm
+    )
+  ) {
+    const now = new Date();
+    const timeStr = now.toLocaleTimeString("ar-EG", {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    });
+    const dateStr = now.toLocaleDateString("ar-EG", {
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
+    return {
+      type: "time_date",
+      tokensUsed: 0,
+      reply: `الساعة دلوقتي ${timeStr}، والنهاردة ${dateStr}.`,
+    };
+  }
+
+  // Audit Report FastPath (0 tokens)
+  if (
+    /^(?:طلعلي |اعرضلي |هاتلي |افتحلي |عايز )?(?:تقرير الاداء|تقرير الأداء|تقرير التوكنز|تقرير المراقبه|تقرير المراقبة|audit report)$/i.test(
+      rawNorm
+    )
+  ) {
+    return {
+      type: "audit_report",
+      tokensUsed: 0,
+      reply: "تم تجهيز تقرير الأداء والتوكنز لآخر 7 أيام وفتحتهولك في الإكسل.",
     };
   }
 
   return null;
 }
+
+export const tryFastPath = matchZeroTokenFastPath;

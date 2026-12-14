@@ -4,6 +4,7 @@ import os from 'os';
 import { z } from 'zod';
 import { generateObjectWithFallback } from './llmClient.js';
 import { isSpatialOrVisualScreenIntent } from './fastPath.js';
+import { hasExplicitPowerTarget } from './semanticRouter.js';
 
 // In-Memory Cache for Desktop files (30 seconds TTL)
 let cachedDesktopFiles = null;
@@ -63,6 +64,13 @@ export const routeOutputSchema = z.object({
   reasoning: z
     .string()
     .describe('سبب موجز جداً (5 إلى 8 كلمات باللغة العربية) يوضح اختيار المجال ومستوى الصعوبة'),
+  directCall: z
+    .object({
+      tool: z.string().describe('اسم الأداة المباشرة للتنفيذ الفوري بدون LLM ثانٍ'),
+      args: z.array(z.object({ key: z.string(), value: z.string() })).optional().describe('معاملات الأداة'),
+    })
+    .optional()
+    .describe('استخدمه فقط للمهام البسيطة الواضحة التي تنفذ بأداة واحدة مباشرة'),
 });
 
 const ROUTER_SYSTEM_PROMPT = `أنت "المصفّي والموجّه الدلالي الذكي" (Semantic Router & Normalizer) لنظام التحكم المساعد في الحاسوب بالعامية المصرية.
@@ -307,6 +315,15 @@ function applyDeterministicOverrides(normalizedText, routeObj) {
     out.requiresConfirmation = true;
   }
 
+  // Guard against misclassifying open/contextual close phrases ("خلاص خلصت", "اقفله", "يلا اقفل") as PC power shutdown
+  if (out.domain === 'power' && !hasExplicitPowerTarget(normalizedText)) {
+    out.domain = 'file_office';
+    out.complexity = 'simple';
+    out.requiresConfirmation = false;
+    out.cleanText = normalizedText;
+    delete out.directCall;
+  }
+
   // Enforce single-action commands in youtube, browser, power, file_office to ALWAYS be 'simple' -> gemini-3.1-flash-lite
   // regardless of sentence length, unless genuinely chaining 2+ distinct cross-tool actions
   if (['youtube', 'browser', 'power', 'file_office'].includes(out.domain)) {
@@ -341,14 +358,22 @@ export async function routeCommand(rawTranscript) {
   }
 
   const normalizedInput = normalizeEgyptianTranscript(rawText);
-  const desktopFiles = getDesktopFilesContext();
-  const promptContent = [
+  const needsDesktopFiles = /(?:ملف|ملفات|ديسكتوب|سطح\s*المكتب|اكسيل|إكسيل|شيت|بوك|فولدر|مجلد|xlsx|csv|txt|pdf|excel|desktop|file|folder)/i.test(
+    normalizedInput
+  );
+  const promptParts = [
     `الطلب الصوتي للمستخدم (بعد التطبيع الصوتي المبدئي):`,
     `"${normalizedInput}"`,
-    ``,
-    `ملفات سطح المكتب (Desktop) المتاحة حالياً على جهاز المستخدم:`,
-    desktopFiles.length > 0 ? desktopFiles.map((f) => `- ${f}`).join('\n') : '(لا توجد ملفات حالياً على Desktop)',
-  ].join('\n');
+  ];
+  if (needsDesktopFiles) {
+    const desktopFiles = getDesktopFilesContext();
+    promptParts.push(
+      ``,
+      `ملفات سطح المكتب (Desktop) المتاحة حالياً على جهاز المستخدم:`,
+      desktopFiles.length > 0 ? desktopFiles.map((f) => `- ${f}`).join('\n') : '(لا توجد ملفات حالياً على Desktop)'
+    );
+  }
+  const promptContent = promptParts.join('\n');
 
   try {
     const { result, meta } = await generateObjectWithFallback({
@@ -378,6 +403,7 @@ export async function routeCommand(rawTranscript) {
       maxSteps,
       timeoutMs,
       reasoning: output.reasoning,
+      directCall: output.directCall || null,
       meta,
     };
   } catch (err) {
@@ -421,9 +447,9 @@ export function filterToolsByDomain(allTools, domain, complexity) {
   const domainToolMap = {
     youtube: ['playYoutubeVideo', 'controlMediaPlayback'],
     browser: ['openBrowserUrl', 'browserTabAction'],
-    file_office: ['updateExcelCell', 'fileOperation'],
+    file_office: ['updateExcelCell', 'fileOperation', 'closeTarget'],
     vision: ['captureAndAnalyzeScreen', 'controlMagnifier', 'browserTabAction'],
-    system_cli: ['openApplication', 'runTerminalCommand', 'listOrKillProcess'],
+    system_cli: ['openApplication', 'closeTarget', 'runTerminalCommand', 'listOrKillProcess'],
     power: ['controlPower', 'controlMediaPlayback'],
   };
 

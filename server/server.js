@@ -9,6 +9,7 @@ import { env } from './config/env.js';
 import { setupSocketHandler } from './sockets/socketHandler.js';
 import { getSystemStatus } from './services/systemService.js';
 import { registerSocketIo } from './ai/llmClient.js';
+import { synthesizeEgyptianSpeech } from './ai/ttsService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,9 +37,78 @@ app.get('/api/network-info', (req, res) => {
   }
 });
 
+import { getAuditReport } from './ai/memoryStore.js';
+import { generateAuditExcelReport } from './ai/auditReport.js';
+
 // Health check endpoint
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', uptime: process.uptime() });
+});
+
+// Egyptian TTS endpoint (ar-EG-SalmaNeural by default, free via edge-tts-universal)
+app.post('/api/tts', async (req, res) => {
+  try {
+    const { text, voice = "ar-EG-SalmaNeural" } = req.body || {};
+    if (!text || typeof text !== 'string' || !text.trim()) {
+      return res.status(400).json({ error: 'Missing text' });
+    }
+    const audioBuffer = await synthesizeEgyptianSpeech(text, voice);
+    res.set({
+      'Content-Type': 'audio/mpeg',
+      'Content-Length': audioBuffer.length,
+      'Cache-Control': 'no-store',
+    });
+    res.send(audioBuffer);
+  } catch (err) {
+    console.error('[/api/tts Error]:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Egyptian Male TTS endpoint (ar-EG-ShakirNeural)
+app.post('/api/zaza/tts', async (req, res) => {
+  try {
+    const text = req.body?.text;
+    if (!text || typeof text !== 'string' || !text.trim()) {
+      return res.status(400).json({ error: 'Missing text' });
+    }
+    const audioBuffer = await synthesizeEgyptianSpeech(text);
+    res.set({
+      'Content-Type': 'audio/mpeg',
+      'Content-Length': audioBuffer.length,
+      'Cache-Control': 'no-store',
+    });
+    res.send(audioBuffer);
+  } catch (err) {
+    console.error('[ZAZA TTS Error]:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Zaza Performance & Token Audit JSON endpoint
+app.get('/api/zaza/audit', (req, res) => {
+  try {
+    const days = req.query?.days ? Number.parseInt(req.query.days, 10) : 7;
+    const report = getAuditReport({ days: Number.isFinite(days) ? days : 7 });
+    res.json(report);
+  } catch (err) {
+    console.error('[ZAZA Audit Error]:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Zaza Performance & Token Audit Excel export endpoint
+app.get('/api/zaza/audit/export', (req, res) => {
+  try {
+    const days = req.query?.days ? Number.parseInt(req.query.days, 10) : 7;
+    const { filePath } = generateAuditExcelReport({
+      days: Number.isFinite(days) ? days : 7,
+    });
+    res.download(filePath, 'zaza-audit-report.xlsx');
+  } catch (err) {
+    console.error('[ZAZA Audit Export Error]:', err.message);
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // SPA fallback for client-side routing (Express 5 compatible)

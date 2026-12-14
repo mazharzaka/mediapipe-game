@@ -1,38 +1,101 @@
+import { spawn } from "child_process";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createGroq } from "@ai-sdk/groq";
-import { streamText, generateText, stepCountIs } from "ai";
+import { streamText, generateText, stepCountIs, tool } from "ai";
+import { z } from "zod";
 import { env, isAiConfigured } from "../config/env.js";
 import { aiTools } from "./tools.js";
-import { generateTextWithFallback } from "./llmClient.js";
 import { resolveSmartUrl, normalizeTabTargetTitle } from "./tools/browserTools.js";
+import { getDesktopAndDownloadDirs } from "./tools/officeFileTools.js";
+import { buildToolResult } from "./utils/windowsShell.js";
+import { matchZeroTokenFastPath, tryFastPath } from "./fastPath.js";
+import { generateAuditExcelReport } from "./auditReport.js";
+import { routeSemantic, isCompositeCommand } from "./semanticRouter.js";
+import {
+  addMessage,
+  getSlidingWindowContext,
+  recordToolExecutionState,
+  formatActiveStatePromptLine,
+  searchFileIndex,
+  SLIDING_WINDOW_LIMIT,
+  logRequestTelemetry,
+} from "./memoryStore.js";
+import * as nutService from "../services/nutService.js";
+import {
+  buildCloudLadder,
+  isModelCircuitOpen,
+  recordModelFailure,
+  recordModelSuccess,
+  DEFAULT_ATTEMPT_TIMEOUT_MS,
+  CIRCUIT_BREAKER_COOLDOWN_MS,
+} from "./llmClient.js";
 
-const SYSTEM_PROMPT = `أنت "مساعد الفرجة والاسترخاء والتحكم الذكي ظاظا (ZAZA)" المدمج في نظام التحكم المساعد (Assistive System).
-مهمتك الأساسية هي مساعدة المستخدم في التحكم في الكمبيوتر، تشغيل الفيديوهات والميديا، والتطبيقات بسهولة وسرعة باللغة العربية وباللهجة المصرية الودودة والعملية.
+const SYSTEM_PROMPT = `أنت "زازا" (ZAZA)، مساعد تحكم محلي بنظام ويندوز بالعامية المصرية، من تطوير محمد مظهر.
+المستخدم: مظهر (مُهندس Full-Stack وذكاء اصطناعي) على Dell Precision 3510 (Core i7-6820HQ, 16GB RAM, Windows 11).
+أسلوب الرد: مختصر، طبيعي، مصري ("حالا يا مظهر", "حالا يا برنس", "حالا يا ريس") بلا حشو.
+نفّذ بالأداة المناسبة من الأدوات المتاحة، أو reportUnsupportedTask لغير المدعوم.`;
 
-قواعد وتعليمات العمل الصارمة:
-1. تحدث باللغة العربية وباللهجة المصرية الودودة والمهذبة والمختصرة جداً (مثال: "عيوني يا باشا! شغلتلك الفيديو 🍿", "تمام يا فندم! فتحتلك اللينك", "قفلتهولك خلاص").
-2. استدعِ الأداة المناسبة دائماً عبر نظام استدعاء الأدوات (Tool Calling) الأصلي، وإياك أن تطبع كود JSON خام في نص الرد للمستخدم، وإياك أن تدّعي فتح يوتيوب أو تشغيل فيديو بالكتابة فقط بدون استدعاء أداة playYoutubeVideo فعلياً.
-3. صناديق الأدوات الأساسية وإدارة النظام:
-   - playYoutubeVideo: للبحث عن أي فيديو أو ملخص ماتش أو أغنية على يوتيوب وتشغيله مباشرة.
-   - controlMediaPlayback: للتحكم في الصوت وتشغيل الوسائط (play_pause, mute, volume_up, volume_down, next).
-   - openBrowserUrl: فتح المواقع في Google Chrome (مثل https://www.linkedin.com/in/me/ عند طلب بروفايل أو حساب لينكد إن، https://github.com لجيت هاب، https://chatgpt.com لشات جي بي تي) مع دعم incognito: true للتصفح الخفي.
-   - browserTabAction: إغلاق التاب الحالي (close_current_tab) مع تمرير targetTitle (مثل YouTube أو LinkedIn) إذا حدد المستخدم اسم الموقع المراد إغلاق تابه، أو فتح تاب جديد (new_tab) أو إعادة فتح تاب مغلق (reopen_closed_tab) أو تحديث الصفحة (refresh_tab).
-   - updateExcelCell: تعديل أو إنشاء خلية في ملف إكسيل (.xlsx) على الديسكتوب (مثل Book1.xlsx أو أي ملف محدد).
-   - fileOperation: التعامل مع الملفات على الديسكتوب (open, list_desktop, create_folder, delete). الحذف يتطلب تأكيداً.
-   - captureAndAnalyzeScreen: التقاط صورة للشاشة وتحليلها بصرياً للإجابة عن سؤال المستخدم.
-   - controlMagnifier: للتحكم في عدسة ويندوز المكبرة.
-   - openApplication: فتح برامج وتطبيقات ويندوز الحقيقية (VS Code, Antigravity, Chrome, Terminal, Calculator, Explorer, Notepad) مع دعم المسارات.
-   - listOrKillProcess: فحص العمليات أو معرفة ما يعمل على بورت معين (action: 'find_port', port: 3000) أو إغلاق تطبيق.
-   - runTerminalCommand: تنفيذ أوامر التيرمنال والـ CLI وقراءة stdout و stderr بدقة.
-   - controlPower: التحكم في الطاقة (lock, sleep, shutdown, restart, cancel_shutdown).
-   - getSystemStatus: قراءة تقرير استهلاك الرام RAM والمعالج CPU.
-4. عند تحليل أخطاء التيرمنال، استخرج نصوص وأكواد الخطأ من stderr واعرضها بوضوح للمستخدم.
-5. ردودك يجب أن تكون دقيقة وواضحة ومختصرة بدون أي إطالة.`;
+export const reportUnsupportedTask = tool({
+  description:
+    "استدعِها للطلبات الخارجة عن الأدوات المتاحة (سؤال عام أو برمجة).",
+  inputSchema: z.object({
+    requestedAction: z.string().describe("الطلب"),
+    reason: z.string().describe("السبب"),
+  }),
+  execute: async ({ requestedAction, reason }) => {
+    return buildToolResult({
+      success: false,
+      verified: false,
+      state: "unsupported",
+      requestedAction,
+      error: {
+        code: "UNSUPPORTED_TASK",
+        reason: reason || `الطلب "${requestedAction}" خارج الصناديق الـ 6 المتاحة حالياً.`,
+        recoveryHint:
+          "يمكنني مساعدتك فقط في: المتصفح، يوتيوب والصوت، الملفات والإكسيل، التطبيقات والتيرمنال، الطاقة، أو قراءة الشاشة.",
+      },
+      message: `مقدرش أنفذ "${requestedAction}" لأن مفيش أداة متاحة ليه ضمن الصناديق الحالية.`,
+    });
+  },
+});
+
+function compactToolDescriptions(tools) {
+  const compacted = {};
+  for (const [name, toolObj] of Object.entries(tools || {})) {
+    if (!toolObj) continue;
+    const desc = String(toolObj.description || "");
+    const firstSentence = desc.split(/[.。\n]/)[0].trim();
+    const shortDesc =
+      firstSentence.length > 0 && firstSentence.length <= 80
+        ? firstSentence
+        : desc.slice(0, 80).trim();
+    compacted[name] = {
+      ...toolObj,
+      description: shortDesc || name,
+    };
+  }
+  return compacted;
+}
+
+function withMandatoryTools(tools, domain = null) {
+  const base = tools && Object.keys(tools).length > 0 ? { ...tools } : { ...aiTools };
+  if (domain === "system_cli" && !base.getSystemStatus && aiTools.getSystemStatus) {
+    base.getSystemStatus = aiTools.getSystemStatus;
+  }
+  if (!base.reportUnsupportedTask) {
+    base.reportUnsupportedTask = reportUnsupportedTask;
+  }
+  return compactToolDescriptions(base);
+}
 
 function formatMessages(history, prompt) {
   const messages = [];
   if (Array.isArray(history)) {
-    for (const msg of history) {
+    const cappedHistory = history.slice(-(SLIDING_WINDOW_LIMIT - 1));
+    for (const msg of cappedHistory) {
       if (msg && msg.role && msg.content) {
         messages.push({
           role: msg.role === "user" ? "user" : "assistant",
@@ -42,42 +105,459 @@ function formatMessages(history, prompt) {
     }
   }
   messages.push({ role: "user", content: String(prompt) });
-  return messages;
+  return messages.slice(-SLIDING_WINDOW_LIMIT);
 }
 
-export const FALLBACK_MODELS = [
-  "gemini-3.1-flash-lite",
-  "openai/gpt-oss-120b",
-];
-
 /**
- * Enforces toolChoice: 'required' on Step 0 when domain !== 'chat' and tools exist,
- * then switches to 'auto' on subsequent steps so the agent can write its final Arabic reply.
+ * Prepares the context-engineered messages (max 6 live messages via Sliding Window)
+ * and System Prompt (with 2-line compacted summary, Active State pronoun hint,
+ * and Just-in-Time Top-5 file_index results ONLY when file_office box is selected).
  */
-export function buildPrepareStep(domain, tools) {
-  const toolKeys = tools ? Object.keys(tools) : [];
-  if (!domain || domain === "chat" || toolKeys.length === 0) {
-    return undefined;
+export function buildAgentContext({
+  sessionId = "default",
+  prompt,
+  history = [],
+  baseSystem = SYSTEM_PROMPT,
+  isFileOfficeBox = false,
+  persistUserMessage = true,
+}) {
+  const sid = String(sessionId || "default").trim() || "default";
+  let messages = [];
+  let summary = null;
+
+  if (persistUserMessage) {
+    // Seed external history only if this SQLite session has zero stored messages
+    const existingWindow = getSlidingWindowContext(sid, SLIDING_WINDOW_LIMIT);
+    if (existingWindow.totalStoredMessages === 0 && Array.isArray(history) && history.length > 0) {
+      for (const msg of history) {
+        if (msg?.role && msg?.content) {
+          addMessage(sid, msg.role, String(msg.content));
+        }
+      }
+    }
+
+    addMessage(sid, "user", String(prompt));
+    const windowCtx = getSlidingWindowContext(sid, SLIDING_WINDOW_LIMIT);
+    messages = windowCtx.messages;
+    summary = windowCtx.summary;
+
+    if (messages.length === 0) {
+      messages = [{ role: "user", content: String(prompt) }];
+    }
+  } else {
+    const windowCtx = getSlidingWindowContext(sid, SLIDING_WINDOW_LIMIT - 1);
+    summary = windowCtx.summary;
+    const prior =
+      Array.isArray(history) && history.length > 0
+        ? history
+        : windowCtx.messages;
+    messages = formatMessages(prior, prompt);
   }
 
-  return ({ stepNumber, model }) => {
-    const modelId = String(model?.modelId || "").toLowerCase();
-    // Google's Gemma endpoints do not support forced toolChoice ('ANY'); rely on auto + Leaked JSON Fallback if Gemma runs
-    if (modelId.includes("gemma")) {
-      return { toolChoice: "auto" };
+  // Enforce strict <= 6 live messages guarantee
+  if (messages.length > SLIDING_WINDOW_LIMIT) {
+    messages = messages.slice(-SLIDING_WINDOW_LIMIT);
+  }
+
+  const systemParts = [baseSystem];
+
+  if (summary) {
+    systemParts.push(`[ملخص المحادثة السابقة]\n${summary}`);
+  }
+
+  const activeLine = formatActiveStatePromptLine(sid);
+  if (activeLine) {
+    systemParts.push(activeLine);
+  }
+
+  let jitFiles = [];
+  if (isFileOfficeBox) {
+    systemParts.push(
+      `[قاعدة الملفات]: عند السؤال عن محتوى أو أرقام أو تفاصيل داخل ملف PDF أو Excel، استخدم searchDocumentContent بدلاً من مجرد فتح الملف.`
+    );
+    jitFiles = searchFileIndex(prompt, 5);
+    if (jitFiles.length > 0) {
+      const filesLine = jitFiles.map((f) => `${f.name} -> ${f.path}`).join(" | ");
+      systemParts.push(`[JIT Matched Files (Top ${jitFiles.length}): ${filesLine}]`);
     }
-    return {
-      toolChoice: stepNumber === 0 ? "required" : "auto",
-    };
+  }
+
+  return {
+    sessionId: sid,
+    messages,
+    system: systemParts.join("\n"),
+    summary,
+    activeLine,
+    jitFiles,
   };
 }
 
+export const PRIMARY_TOOL_MODEL = "openai/gpt-oss-120b";
+export const FALLBACK_MODELS = [
+  "llama-3.3-70b-versatile",
+  "gemini-flash-lite-latest",
+  "gemini-3.1-flash-lite",
+];
+export const PRIMARY_TIMEOUT_MS = DEFAULT_ATTEMPT_TIMEOUT_MS; // 5500ms
+export const FALLBACK_TIMEOUT_MS = DEFAULT_ATTEMPT_TIMEOUT_MS; // 5500ms
+export const CIRCUIT_COOLDOWN_MS = CIRCUIT_BREAKER_COOLDOWN_MS; // 5 minutes
+
+export function isPrimaryCircuitOpen() {
+  return isModelCircuitOpen(PRIMARY_TOOL_MODEL);
+}
+
+export function tripPrimaryCircuit(reason = "") {
+  recordModelFailure(PRIMARY_TOOL_MODEL, new Error(reason || "429"));
+}
+
 /**
- * Safety Net (Leaked JSON Tool Fallback):
- * If an LLM returns raw JSON text representing a tool call (e.g. [{"name": "...", "arguments": {...}}])
- * without invoking native tool calling, extract it, execute filteredTools[name].execute(args),
- * and strip the raw JSON from the user-facing text.
+ * Enforces toolChoice: 'required' on Step 0 for ALL requests (Tool-Only Agent),
+ * then switches to 'auto' on Step 1+ so the agent can write its final Egyptian Arabic reply.
  */
+export const DIRECT_ACTION_TOOLS = new Set([
+  "openBrowserUrl",
+  "playYoutubeVideo",
+  "openApplication",
+  "closeTarget",
+  "controlMediaPlayback",
+  "browserTabAction",
+  "controlPower",
+]);
+
+const ZERO_USAGE = Object.freeze({
+  totalTokens: 0,
+  total_tokens: 0,
+  inputTokens: 0,
+  outputTokens: 0,
+  promptTokens: 0,
+  completionTokens: 0,
+});
+
+function buildNormalizedUsage(rawUsage = null, steps = null) {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+
+  if (Array.isArray(steps) && steps.length > 0) {
+    for (const s of steps) {
+      const u = s?.usage || s;
+      if (!u || typeof u !== "object") continue;
+      const inT = Number(u.inputTokens ?? u.promptTokens ?? 0) || 0;
+      const outT = Number(u.outputTokens ?? u.completionTokens ?? 0) || 0;
+      const totT =
+        Number(u.totalTokens ?? u.total_tokens ?? inT + outT) || inT + outT;
+      inputTokens += inT;
+      outputTokens += outT;
+      totalTokens += totT;
+    }
+  }
+
+  if (totalTokens === 0 && rawUsage && typeof rawUsage === "object") {
+    inputTokens = Number(rawUsage.inputTokens ?? rawUsage.promptTokens ?? 0) || 0;
+    outputTokens = Number(rawUsage.outputTokens ?? rawUsage.completionTokens ?? 0) || 0;
+    totalTokens =
+      Number(rawUsage.totalTokens ?? rawUsage.total_tokens ?? inputTokens + outputTokens) ||
+      inputTokens + outputTokens;
+  }
+
+  return {
+    totalTokens,
+    total_tokens: totalTokens,
+    inputTokens,
+    outputTokens,
+    promptTokens: inputTokens,
+    completionTokens: outputTokens,
+  };
+}
+
+function pickRandom(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
+
+export function formatDirectActionReply(toolCalls = [], toolResults = []) {
+  const firstCall = toolCalls[0];
+  if (!firstCall) return "تمام يا باشا، نفذت طلبك.";
+
+  const toolName = firstCall.toolName;
+  const args = firstCall.args || firstCall.input || {};
+  const out = toolResults[0]?.result ?? toolResults[0]?.output ?? {};
+
+  if (toolName === "playYoutubeVideo") {
+    const label = args.query || out.title || "الفيديو";
+    return pickRandom([
+      `شغّلتلك "${label}" على يوتيوب يا ريس`,
+      `أيوه يا هندسة، "${label}" شغال معاك دلوقتي`,
+      `تمام يا باشا، فتحتلك "${label}" حالاً`,
+      `عيوني ليك، شغّلتلك "${label}" على يوتيوب`,
+      `حاضر يا كبير، "${label}" بدأ يشتغل`,
+    ]);
+  }
+
+  if (toolName === "openBrowserUrl") {
+    const rawUrl = String(args.url || out.url || "");
+    const isGoogleSearch = rawUrl.includes("google.com/search") || !rawUrl.startsWith("http");
+    const target = isGoogleSearch ? "البحث على جوجل" : "الموقع";
+    return pickRandom([
+      `فتحتلك ${target} يا هندسة`,
+      `أيوه يا ريس، الصفحة قدامك دلوقتي`,
+      `تمام يا باشا، فتحتلك جوجل حالاً`,
+      `عيوني ليك، جاري عرض النتيجة`,
+      `حاضر يا كبير، فتحتلك ${target}`,
+    ]);
+  }
+
+  if (toolName === "openApplication") {
+    const app = args.app || out.app || "البرنامج";
+    return pickRandom([
+      `فتحتلك ${app} يا ريس`,
+      `أيوه يا هندسة، ${app} فتح معاك دلوقتي`,
+      `تمام يا باشا، شغّلتلك ${app} حالاً`,
+      `عيوني ليك، ${app} جاهز قدامك`,
+      `حاضر يا كبير، فتحتلك ${app}`,
+    ]);
+  }
+
+  if (toolName === "closeTarget") {
+    const rawTarget = String(args.targetName || out.targetName || "الهدف");
+    const label = args.targetType === "file" ? path.basename(rawTarget) : rawTarget;
+    return pickRandom([
+      `قفلتلك "${label}" يا ريس`,
+      `تمام يا هندسة، قفلت "${label}" حالاً`,
+      `عيوني ليك، "${label}" اتقفل خلاص`,
+      `حاضر يا باشا، قفلتلك "${label}"`,
+      `أيوه يا كبير، خلصنا وقفلت "${label}"`,
+    ]);
+  }
+
+  if (toolName === "controlMediaPlayback") {
+    const action = args.action || out.action;
+    if (action === "volume_up") {
+      return pickRandom([
+        "علّيتلك الصوت يا ريس",
+        "تمام يا هندسة، رفعت الصوت شوية",
+        "عيوني ليك، الصوت أعلى دلوقتي",
+        "حاضر يا باشا، زوّدتلك الصوت",
+        "أيوه يا كبير، علّيت الصوت",
+      ]);
+    }
+    if (action === "volume_down") {
+      return pickRandom([
+        "وطّيتلك الصوت يا ريس",
+        "تمام يا هندسة، قللت الصوت شوية",
+        "عيوني ليك، الصوت أهدى دلوقتي",
+        "حاضر يا باشا، نزّلتلك الصوت",
+        "أيوه يا كبير، وطّيت الصوت",
+      ]);
+    }
+    if (action === "mute") {
+      return pickRandom([
+        "كتمتلك الصوت يا ريس",
+        "تمام يا هندسة، عملت ميوت",
+        "عيوني ليك، الصوت مكتوم دلوقتي",
+        "حاضر يا باشا، قفلت الصوت",
+        "أيوه يا كبير، كتمت الصوت",
+      ]);
+    }
+    return pickRandom([
+      "نفذتلك أمر الميديا يا ريس",
+      "تمام يا هندسة، ظبطتلك التشغيل",
+      "عيوني ليك، تم تنفيذ الأمر",
+      "حاضر يا باشا، الميديا تمام دلوقتي",
+      "أيوه يا كبير، خلصتلك طلبك",
+    ]);
+  }
+
+  if (toolName === "browserTabAction") {
+    const target = args.targetTitle ? ` (${args.targetTitle})` : "";
+    return pickRandom([
+      `ظبطتلك التاب${target} يا ريس`,
+      `تمام يا هندسة، نفذت أمر التبويب${target}`,
+      `عيوني ليك، التاب${target} اتنفذ حالاً`,
+      `حاضر يا باشا، خلصتلك موضوع التاب`,
+      `أيوه يا كبير، التبويب تمام دلوقتي`,
+    ]);
+  }
+
+  if (toolName === "controlPower") {
+    return pickRandom([
+      "نفذتلك أمر الطاقة يا ريس",
+      "تمام يا هندسة، تم تنفيذ أمر الجهاز",
+      "عيوني ليك، جاري تنفيذ أمر الطاقة",
+      "حاضر يا باشا، الأمر اتنفذ",
+      "أيوه يا كبير، تم المطلوب",
+    ]);
+  }
+
+  return pickRandom([
+    "تمام يا باشا، نفذت طلبك",
+    "عيوني ليك يا هندسة، كله تمام",
+    "حاضر يا ريس، خلصتلك الطلب",
+    "أيوه يا كبير، اتنفذ بنجاح",
+    "تمام، الأمر شغال معاك دلوقتي",
+  ]);
+}
+
+/** Critical chain tools: a failure in any of them aborts the composite chain immediately (Fail-Fast). */
+export const FAIL_FAST_CRITICAL_TOOLS = new Set(["fileOperation", "updateExcelCell", "closeTarget"]);
+export const COMPOSITE_MAX_STEPS = 5;
+export const COMPOSITE_PRIMARY_TIMEOUT_MS = 12000;
+
+const COMPOSITE_SYSTEM_HINT =
+  "[أمر مركب]: نفّذ الخطوات بالترتيب، أداة واحدة في كل خطوة، واستخدم نتيجة الخطوة السابقة. لو أي خطوة فشلت وقّف فوراً واشرح السبب باختصار بالعامية المصرية.";
+
+function getToolOutput(r) {
+  return r?.output ?? r?.result;
+}
+
+export function isToolFailure(out) {
+  if (!out || typeof out !== "object") return false;
+  if (out.requiresConfirmation === true) return false;
+  return out.success === false || Boolean(out.error);
+}
+
+/**
+ * Returns the first failed critical tool (fileOperation / updateExcelCell / closeTarget) in a list of steps.
+ */
+export function findCriticalChainFailure(steps = []) {
+  for (const step of steps || []) {
+    const calls = step?.toolCalls || [];
+    const results = step?.toolResults || [];
+    for (let idx = 0; idx < results.length; idx++) {
+      const r = results[idx];
+      const toolName = r?.toolName || calls[idx]?.toolName;
+      if (!FAIL_FAST_CRITICAL_TOOLS.has(toolName)) continue;
+      const out = getToolOutput(r);
+      if (isToolFailure(out)) {
+        return { toolName, output: out };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds a short Egyptian Arabic explanation (0 extra tokens) for a Fail-Fast composite abort.
+ */
+export function formatFailFastReply(failure) {
+  const out = failure?.output || {};
+  const code = out?.error?.code || "";
+  const rawTarget = out?.path || out?.target || out?.filePath || out?.targetName || "";
+  const label = rawTarget ? ` "${path.basename(String(rawTarget))}"` : "";
+  let reason;
+  if (code === "FILE_NOT_FOUND" || out?.state === "not_found") {
+    reason = `الملف${label} مش موجود يا ريس`;
+  } else if (code === "FILE_LOCKED" || out?.state === "locked") {
+    reason = `الملف${label} مقفول من برنامج تاني`;
+  } else if (failure?.toolName === "closeTarget") {
+    reason = out?.message || "الحاجة دي مش مفتوحة قدامي حالياً";
+  } else {
+    reason = out?.error?.reason || out?.message || "حصلت مشكلة في الخطوة";
+  }
+  return `معلش، ${reason}، فوقفت باقي الخطوات.`;
+}
+
+/**
+ * Wraps tools for composite chains: serializes executions (even if the model emits parallel calls),
+ * records every successful step in active_state, and short-circuits any subsequent tool once a
+ * critical tool has failed (Fail-Fast) so nothing dependent on a failed result is executed.
+ */
+export function buildCompositeGuardedTools(tools, sessionId = "default") {
+  if (!tools) return tools;
+  const guard = { failed: null };
+  let queue = Promise.resolve();
+  const wrapped = {};
+  for (const [toolName, toolObj] of Object.entries(tools)) {
+    if (!toolObj?.execute) {
+      wrapped[toolName] = toolObj;
+      continue;
+    }
+    wrapped[toolName] = {
+      ...toolObj,
+      execute: (args, opts) => {
+        const run = queue.then(async () => {
+          if (guard.failed) {
+            return buildToolResult({
+              success: false,
+              verified: false,
+              state: "skipped",
+              skipped: true,
+              error: {
+                code: "CHAIN_ABORTED",
+                reason: `تم إيقاف السلسلة بعد فشل ${guard.failed.toolName}.`,
+                recoveryHint: "أصلح سبب الفشل ثم أعد الطلب.",
+              },
+              message: "اتلغت الخطوة دي لأن الخطوة اللي قبلها فشلت.",
+            });
+          }
+          const out = await toolObj.execute(args, opts);
+          if (FAIL_FAST_CRITICAL_TOOLS.has(toolName) && isToolFailure(out)) {
+            guard.failed = { toolName, output: out };
+          } else if (!isToolFailure(out)) {
+            recordToolExecutionState(sessionId, toolName, args || {}, out);
+          }
+          return out;
+        });
+        queue = run.catch(() => { });
+        return run;
+      },
+    };
+  }
+  return { tools: wrapped, guard };
+}
+
+function buildSmartStopWhen(maxSteps, { isComposite = false } = {}) {
+  const hardLimit = isComposite ? COMPOSITE_MAX_STEPS : maxSteps;
+  return ({ steps }) => {
+    if (!Array.isArray(steps) || steps.length === 0) return false;
+    if (steps.length >= hardLimit) return true;
+
+    // Fail-Fast Guardrail: stop immediately if any critical chain tool failed
+    if (findCriticalChainFailure(steps)) return true;
+
+    if (isComposite) {
+      const last = steps[steps.length - 1];
+      const lastResults = last?.toolResults || [];
+      if (lastResults.some((r) => getToolOutput(r)?.requiresConfirmation === true)) return true;
+      if (lastResults.some((r) => getToolOutput(r)?.error?.code === "CHAIN_ABORTED")) return true;
+      // Chain is complete when the model produces a step with no further tool calls
+      return (last?.toolCalls || []).length === 0;
+    }
+
+    if (steps.length === 1) {
+      const step0 = steps[0];
+      const calls = step0?.toolCalls || [];
+      const results = step0?.toolResults || [];
+      if (calls.length > 0 && results.length === calls.length) {
+        const anyAwaitingConfirmation = results.some((r) => {
+          const out = r?.output ?? r?.result;
+          return out?.requiresConfirmation === true;
+        });
+        if (anyAwaitingConfirmation) return true;
+
+        const allDirectAndSucceeded = calls.every((tc, idx) => {
+          if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
+          const out = results[idx]?.output ?? results[idx]?.result;
+          return out && out.success !== false && !out.error;
+        });
+        if (allDirectAndSucceeded) return true;
+      }
+    }
+
+    return false;
+  };
+}
+
+export function buildPrepareStep(_domain, tools) {
+  const toolKeys = tools ? Object.keys(tools) : [];
+  if (toolKeys.length === 0) {
+    return undefined;
+  }
+
+  return ({ stepNumber }) => ({
+    toolChoice: stepNumber === 0 ? "required" : "auto",
+  });
+}
+
 export async function recoverLeakedJsonTools(rawText, filteredTools) {
   const text = String(rawText || "");
   if (!text.trim() || !filteredTools || Object.keys(filteredTools).length === 0) {
@@ -89,7 +569,6 @@ export async function recoverLeakedJsonTools(rawText, filteredTools) {
     };
   }
 
-  // Quick check: must mention at least one available tool name and look like JSON
   const availableNames = Object.keys(filteredTools);
   const mentionsTool = availableNames.some((tName) => text.includes(tName));
   if (!mentionsTool || (!text.includes("{") && !text.includes("["))) {
@@ -102,15 +581,12 @@ export async function recoverLeakedJsonTools(rawText, filteredTools) {
   }
 
   const candidateBlocks = [];
-
-  // 1. Check fenced ```json ... ``` blocks first
   const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
   let fMatch;
   while ((fMatch = fenceRegex.exec(text)) !== null) {
     candidateBlocks.push({ fullMatch: fMatch[0], jsonStr: fMatch[1].trim() });
   }
 
-  // 2. Check raw JSON array [...] or object {...} blocks if no fenced block matched
   if (candidateBlocks.length === 0) {
     const arrayMatch = text.match(/\[\s*\{\s*"(?:name|tool|function)"[\s\S]*?\}\s*\]/);
     if (arrayMatch) {
@@ -148,12 +624,12 @@ export async function recoverLeakedJsonTools(rawText, filteredTools) {
         const parsedArgs =
           typeof rawArgs === "string"
             ? (() => {
-                try {
-                  return JSON.parse(rawArgs);
-                } catch {
-                  return {};
-                }
-              })()
+              try {
+                return JSON.parse(rawArgs);
+              } catch {
+                return {};
+              }
+            })()
             : rawArgs || {};
 
         if (toolName && filteredTools[toolName]?.execute) {
@@ -203,15 +679,25 @@ export async function recoverLeakedJsonTools(rawText, filteredTools) {
     };
   }
 
-  // If stripping the raw JSON left the reply empty, synthesize a clean Arabic confirmation from tool output
   if (!cleanedText) {
-    const messagesFromTools = recoveredResults
-      .map((r) => r.result?.message || r.result?.analysis)
-      .filter(Boolean);
-    cleanedText =
-      messagesFromTools.length > 0
-        ? messagesFromTools.join("\n")
-        : "تمام يا باشا! نفذت طلبك بنجاح.";
+    const allRecoveredDirectSucceeded =
+      recoveredCalls.length > 0 &&
+      recoveredCalls.every((tc, idx) => {
+        if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
+        const out = recoveredResults[idx]?.result ?? recoveredResults[idx]?.output;
+        return out && out.success !== false && !out.error;
+      });
+    if (allRecoveredDirectSucceeded) {
+      cleanedText = formatDirectActionReply(recoveredCalls, recoveredResults);
+    } else {
+      const messagesFromTools = recoveredResults
+        .map((r) => r.result?.message || r.result?.analysis)
+        .filter(Boolean);
+      cleanedText =
+        messagesFromTools.length > 0
+          ? messagesFromTools.join("\n")
+          : "تمام يا باشا، نفذت طلبك بنجاح.";
+    }
   }
 
   return {
@@ -222,8 +708,22 @@ export async function recoverLeakedJsonTools(rawText, filteredTools) {
   };
 }
 
+export function isBadRequestError(err) {
+  if (!err) return false;
+  const status =
+    err.lastError?.statusCode ||
+    err.lastError?.status ||
+    err.statusCode ||
+    err.status;
+  if (status === 400) return true;
+  const msg = String(err.lastError?.message || err.message || "").toLowerCase();
+  return msg.includes("400") || msg.includes("invalid argument") || msg.includes("bad request");
+}
+
 export function isDemandOrQuotaError(err) {
   if (!err) return false;
+  if (isBadRequestError(err)) return false;
+  if (err.name === "TimeoutError" || err.name === "AbortError") return true;
   const status =
     err.lastError?.statusCode ||
     err.lastError?.status ||
@@ -244,7 +744,13 @@ export function isDemandOrQuotaError(err) {
     msg.includes("quota") ||
     msg.includes("rate limit") ||
     msg.includes("resource has been exhausted") ||
-    msg.includes("unavailable")
+    msg.includes("unavailable") ||
+    msg.includes("econnreset") ||
+    msg.includes("etimedout") ||
+    msg.includes("enotfound") ||
+    msg.includes("fetch failed") ||
+    msg.includes("network") ||
+    msg.includes("timeout")
   );
 }
 
@@ -297,42 +803,57 @@ function resolveProviderModel(targetModel) {
 }
 
 /**
- * Executes a one-shot generateText AI completion with automatic fallback.
+ * Executes a one-shot generateText AI completion with the strict 2-model chain:
+ * Primary: gemini-3.1-flash-lite -> Fallback (only on network/429/503): openai/gpt-oss-120b
  */
 export async function generateAiResponse({
   prompt,
   history = [],
   model = null,
   domain = "system_cli",
+  tools = aiTools,
 }) {
   if (!isAiConfigured()) {
     throw new Error("GOOGLE_GENERATIVE_AI_API_KEY_MISSING");
   }
 
-  const primaryModel = model || env.GEMINI_MODEL || "gemini-3.1-flash-lite";
-  const candidateModels = [
-    primaryModel,
-    ...FALLBACK_MODELS.filter((m) => m !== primaryModel),
-  ];
+  const effectiveTools = withMandatoryTools(tools);
+  const requestedModel =
+    model && model !== "gemma-4-31b-it" ? model : undefined;
+  const candidateModels = buildCloudLadder({
+    primaryModel: requestedModel,
+    multimodalOnly: domain === "vision",
+    timeoutMs: DEFAULT_ATTEMPT_TIMEOUT_MS,
+  }).map((c) => c.modelName);
   const messages = formatMessages(history, prompt);
-  const prepareStep = buildPrepareStep(domain, aiTools);
+  const prepareStep = buildPrepareStep(domain, effectiveTools);
 
   let lastError = null;
-  for (const targetModel of candidateModels) {
+  for (let i = 0; i < candidateModels.length; i++) {
+    const targetModel = candidateModels[i];
+    const timeoutMs = DEFAULT_ATTEMPT_TIMEOUT_MS;
     try {
-      return await generateText({
+      const res = await generateText({
         model: resolveProviderModel(targetModel),
         system: SYSTEM_PROMPT,
         messages,
-        tools: aiTools,
+        tools: effectiveTools,
         maxSteps: 5,
+        maxRetries: 0,
         stopWhen: stepCountIs(5),
         ...(prepareStep ? { prepareStep } : {}),
-        abortSignal: AbortSignal.timeout(30000),
+        abortSignal: AbortSignal.timeout(timeoutMs),
       });
+      recordModelSuccess(targetModel);
+      return res;
     } catch (err) {
       lastError = err;
-      if (isDemandOrQuotaError(err)) {
+      if (isBadRequestError(err)) {
+        console.error(`[AI 400 Bad Request on ${targetModel}]:`, err.message || err);
+        throw err;
+      }
+      recordModelFailure(targetModel, err);
+      if (isDemandOrQuotaError(err) && i < candidateModels.length - 1) {
         continue;
       }
       throw err;
@@ -342,8 +863,33 @@ export async function generateAiResponse({
   throw lastError;
 }
 
+const GREETING_REPLIES = [
+  "أهلاً بيك يا ريس، أؤمرني!",
+  "إزيك يا هندسة، تحت أمرك!",
+  "أهلاً يا باشا، معاك ظاظا، عايزني أعمل إيه؟",
+  "ألو يا كبير، سامعك كويس، قولّي طلبك.",
+  "وعليكم السلام يا باشا، إزاي أقدر أساعدك؟",
+];
+
+export function matchGreetingFastPath(rawPrompt) {
+  if (!rawPrompt || typeof rawPrompt !== "string") return null;
+  const norm = rawPrompt
+    .replace(/[\u064B-\u065F\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/[ة]/g, "ه")
+    .replace(/[؟?!.,،]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+  if (!norm) return null;
+  if (/^(?:الو|ازيك(?:\s+عامل\s+ايه)?|سلام\s+عليكم|السلام\s+عليكم|يا\s*ظاظا|ظاظا|تست|test|hello|hi)$/i.test(norm)) {
+    return pickRandom(GREETING_REPLIES);
+  }
+  return null;
+}
+
 /**
- * Initializes and returns a streamText execution supporting Google & Groq models + prepareStep tool guard
+ * Initializes and returns a streamText-compatible execution (0-token Greeting + FastPath + Top-3 Semantic Router + 1-step Direct Actions)
  */
 export function streamAiResponse({
   prompt,
@@ -353,44 +899,319 @@ export function streamAiResponse({
   tools = aiTools,
   maxSteps = 5,
   domain = "system_cli",
+  sessionId = "default",
+  persistMessages = true,
 }) {
-  if (!isAiConfigured()) {
-    throw new Error("GOOGLE_GENERATIVE_AI_API_KEY_MISSING");
-  }
-
-  const targetModel = model || env.GEMINI_MODEL || "gemini-3.1-flash-lite";
-  const hasTools = Boolean(tools && Object.keys(tools).length > 0 && domain !== "chat");
-  const effectiveSteps = hasTools ? Math.max(2, maxSteps) : maxSteps;
-  const prepareStep = buildPrepareStep(domain, tools);
-
-  console.log(
-    `[AI Agent] Initializing streamText with model: ${targetModel} (domain: ${domain}, steps: ${effectiveSteps})`
-  );
-
-  const messages = formatMessages(history, prompt);
-
-  return streamText({
-    model: resolveProviderModel(targetModel),
-    system: SYSTEM_PROMPT,
-    messages,
-    ...(hasTools ? { tools } : {}),
-    maxSteps: effectiveSteps,
-    stopWhen: stepCountIs(effectiveSteps),
-    ...(prepareStep ? { prepareStep } : {}),
-    abortSignal: AbortSignal.timeout(30000),
-    onError: ({ error }) => {
-      console.error(`[AI onError] (model: ${targetModel}):`, error);
-      if (onError && typeof onError === "function") {
-        onError(error);
-      }
-    },
+  const effectiveSessionId = String(sessionId || "default").trim() || "default";
+  const startTime = Date.now();
+  let telemetryRouteType = "1-step";
+  let telemetryModelUsed = null;
+  const telemetryToolsCalled = [];
+  let telemetryStatus = "success";
+  let telemetryErrorReason = null;
+  let resolvedUsage = { ...ZERO_USAGE };
+  let resolveUsagePromise;
+  const usagePromise = new Promise((resolve) => {
+    resolveUsagePromise = resolve;
   });
+
+  const fullStream = (async function* () {
+    try {
+      // 1. 0-token Greeting Filter
+      const greetingReply = matchGreetingFastPath(prompt);
+      if (greetingReply) {
+        telemetryRouteType = "fastPath";
+        telemetryModelUsed = "fastPath";
+        resolvedUsage = { ...ZERO_USAGE };
+        if (persistMessages) {
+          addMessage(effectiveSessionId, "user", prompt);
+          addMessage(effectiveSessionId, "assistant", greetingReply);
+        }
+        yield { type: "text-delta", text: greetingReply };
+        return;
+      }
+
+      // 2. 0-token FastPath (User Aliases + Active State + Static Commands)
+      const fastPathMatch = tryFastPath(prompt, { sessionId: effectiveSessionId });
+      if (fastPathMatch) {
+        telemetryRouteType = fastPathMatch.type === "unclear_speech" ? "unclear_speech" : "fastPath";
+        telemetryModelUsed = "fastPath";
+        telemetryStatus = fastPathMatch.type === "unclear_speech" ? "unclear" : "success";
+        resolvedUsage = { ...ZERO_USAGE };
+        if (persistMessages) {
+          addMessage(effectiveSessionId, "user", prompt);
+        }
+        const fastRes = await executeFastPathMatch(
+          fastPathMatch,
+          tools || aiTools,
+          false,
+          effectiveSessionId
+        );
+        const tc = fastRes.toolCalls?.[0];
+        const tr = fastRes.toolResults?.[0];
+        if (tc) {
+          telemetryToolsCalled.push(tc.toolName);
+          yield { type: "tool-call", toolName: tc.toolName, args: tc.args, input: tc.input };
+        }
+        if (tr) {
+          yield { type: "tool-result", toolName: tr.toolName, args: tr.args, input: tr.input, result: tr.result, output: tr.output };
+        }
+        if (fastRes.text) {
+          if (persistMessages) {
+            addMessage(effectiveSessionId, "assistant", fastRes.text);
+          }
+          yield { type: "text-delta", text: fastRes.text };
+        }
+        return;
+      }
+
+      if (!isAiConfigured()) {
+        resolvedUsage = { ...ZERO_USAGE };
+        const err = new Error("GOOGLE_GENERATIVE_AI_API_KEY_MISSING");
+        if (onError) onError(err);
+        return;
+      }
+
+      // 3. Semantic Router: Top-3 tools (simple) or Top-4 tools (composite) + reportUnsupportedTask
+      let routedTools = tools || aiTools;
+      let routedPrimaryBox = null;
+      let isComposite = false;
+      if (Object.keys(routedTools).length > 3) {
+        const routed = await routeSemantic(prompt, routedTools, null, history);
+        if (routed && routed.topToolNames.length > 0) {
+          routedTools = routed.tools;
+          routedPrimaryBox = routed.primaryDomain || routed.topBoxes?.[0]?.box || null;
+        }
+        isComposite = Boolean(routed?.isComposite);
+      } else {
+        isComposite = isCompositeCommand(prompt);
+      }
+
+      const isFileOfficeBox =
+        routedPrimaryBox === "file_office" ||
+        (!routedPrimaryBox && domain === "file_office");
+
+      const ctx = buildAgentContext({
+        sessionId: effectiveSessionId,
+        prompt,
+        history,
+        baseSystem: isComposite ? `${SYSTEM_PROMPT}\n${COMPOSITE_SYSTEM_HINT}` : SYSTEM_PROMPT,
+        isFileOfficeBox,
+        persistUserMessage: Boolean(persistMessages),
+      });
+
+      const mandatoryStreamTools = withMandatoryTools(routedTools, domain);
+      const compositeGuard = isComposite
+        ? buildCompositeGuardedTools(mandatoryStreamTools, effectiveSessionId)
+        : null;
+      const effectiveTools = compositeGuard ? compositeGuard.tools : mandatoryStreamTools;
+      const isChatOnly = domain === "chat";
+      const effectiveSteps = isComposite ? COMPOSITE_MAX_STEPS : Math.max(2, maxSteps);
+      const prepareStep = isChatOnly ? undefined : buildPrepareStep(domain, effectiveTools);
+      const messages = ctx.messages;
+
+      const requestedModel =
+        model && model !== "gemma-4-31b-it" ? model : undefined;
+      const candidateModels = buildCloudLadder({
+        primaryModel: requestedModel,
+        multimodalOnly: domain === "vision",
+        preferGoogle: isComposite && !requestedModel,
+        timeoutMs: DEFAULT_ATTEMPT_TIMEOUT_MS,
+      }).map((c) => c.modelName);
+
+      for (let i = 0; i < candidateModels.length; i++) {
+        const targetModel = candidateModels[i];
+        const timeoutMs = DEFAULT_ATTEMPT_TIMEOUT_MS;
+
+        console.log(
+          `[AI Agent] Initializing streamText with model: ${targetModel} (domain: ${domain}, steps: ${effectiveSteps}, tools: ${Object.keys(effectiveTools).length}, msgs: ${messages.length})`
+        );
+
+        telemetryRouteType = isComposite ? "composite" : "1-step";
+        telemetryModelUsed = targetModel;
+        let streamError = null;
+        const streamRes = streamText({
+          model: resolveProviderModel(targetModel),
+          system: ctx.system,
+          messages,
+          tools: effectiveTools,
+          maxSteps: effectiveSteps,
+          maxRetries: 0,
+          stopWhen: buildSmartStopWhen(effectiveSteps, { isComposite }),
+          ...(prepareStep ? { prepareStep } : {}),
+          abortSignal: AbortSignal.timeout(timeoutMs),
+          onError: ({ error }) => {
+            streamError = error;
+          },
+        });
+
+        let receivedText = false;
+        let streamedAssistantText = "";
+        const collectedCalls = [];
+        const collectedResults = [];
+        const stepUsages = [];
+        let finishPartUsage = null;
+
+        try {
+          for await (const part of streamRes.fullStream) {
+            if (part.type === "error") {
+              streamError = part.error || streamError;
+              break;
+            }
+            if (part.type === "text-delta") {
+              const chunk = part.text || part.textDelta || part.delta || "";
+              if (chunk.trim()) receivedText = true;
+              if (chunk) streamedAssistantText += chunk;
+            } else if (part.type === "tool-call") {
+              collectedCalls.push(part);
+              if (part.toolName) telemetryToolsCalled.push(part.toolName);
+            } else if (part.type === "tool-result") {
+              collectedResults.push(part);
+              const matchedCall = collectedCalls[collectedResults.length - 1];
+              const callArgs = part.args || part.input || matchedCall?.args || matchedCall?.input || {};
+              recordToolExecutionState(
+                effectiveSessionId,
+                part.toolName,
+                callArgs,
+                part.result ?? part.output
+              );
+            } else if (part.type === "finish-step" && part.usage) {
+              stepUsages.push(part.usage);
+            } else if (part.type === "finish") {
+              finishPartUsage = part.totalUsage || part.usage || null;
+            }
+            yield part;
+          }
+
+          let sdkTotalUsage = null;
+          try {
+            sdkTotalUsage =
+              (await streamRes.totalUsage) || (await streamRes.usage) || null;
+          } catch (_) { }
+          resolvedUsage = buildNormalizedUsage(
+            sdkTotalUsage || finishPartUsage,
+            stepUsages
+          );
+
+          if (streamError) {
+            throw streamError;
+          }
+
+          // Fail-Fast: composite chain aborted after a critical tool failure -> short Egyptian explanation
+          const streamFailure =
+            compositeGuard?.guard.failed ||
+            (isComposite
+              ? findCriticalChainFailure([{ toolCalls: collectedCalls, toolResults: collectedResults }])
+              : null);
+          if (isComposite && streamFailure && !receivedText) {
+            const failReply = formatFailFastReply(streamFailure);
+            streamedAssistantText = failReply;
+            yield { type: "text-delta", text: failReply };
+          }
+
+          // If 1-step DIRECT_ACTION_TOOLS stopped early with no text, emit random Egyptian reply
+          if (!receivedText && collectedCalls.length > 0) {
+            const allDirectSucceeded = collectedCalls.every((tc, idx) => {
+              if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
+              const out = collectedResults[idx]?.result ?? collectedResults[idx]?.output;
+              return out && out.success !== false && !out.error;
+            });
+            if (allDirectSucceeded) {
+              const directReply = formatDirectActionReply(collectedCalls, collectedResults);
+              streamedAssistantText = directReply;
+              yield {
+                type: "text-delta",
+                text: directReply,
+              };
+            }
+          }
+
+          if (persistMessages && streamedAssistantText.trim()) {
+            addMessage(effectiveSessionId, "assistant", streamedAssistantText.trim());
+          }
+          return;
+        } catch (err) {
+          if (resolvedUsage.totalTokens === 0) {
+            resolvedUsage = buildNormalizedUsage(finishPartUsage, stepUsages);
+          }
+
+          if (
+            collectedCalls.length > 0 &&
+            collectedResults.length === collectedCalls.length
+          ) {
+            const allDirectSucceeded = collectedCalls.every((tc, idx) => {
+              if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
+              const out = collectedResults[idx]?.result ?? collectedResults[idx]?.output;
+              return out && out.success !== false && !out.error;
+            });
+            if (allDirectSucceeded) {
+              if (!receivedText) {
+                const directReply = formatDirectActionReply(collectedCalls, collectedResults);
+                streamedAssistantText = directReply;
+                yield {
+                  type: "text-delta",
+                  text: directReply,
+                };
+              }
+              if (persistMessages && streamedAssistantText.trim()) {
+                addMessage(effectiveSessionId, "assistant", streamedAssistantText.trim());
+              }
+              return;
+            }
+          }
+
+          if (isBadRequestError(err)) {
+            telemetryStatus = "error";
+            telemetryErrorReason = err.message || String(err);
+            console.error(`[AI 400 Bad Request on ${targetModel}]:`, err.message || err);
+            if (onError) onError(err);
+            return;
+          }
+          if (isDemandOrQuotaError(err)) {
+            if (targetModel === PRIMARY_TOOL_MODEL) {
+              tripPrimaryCircuit(err.message || err.name);
+            }
+            if (i < candidateModels.length - 1 && collectedCalls.length === 0) {
+              console.warn(`[AI Stream] Model ${targetModel} failed (${err.message || err.name}). Falling back to ${candidateModels[i + 1]}...`);
+              continue;
+            }
+          }
+          telemetryStatus = "error";
+          telemetryErrorReason = err?.message || String(err);
+          console.error(`[AI onError] (model: ${targetModel}):`, err);
+          if (onError) onError(err);
+          return;
+        }
+      }
+    } finally {
+      logRequestTelemetry({
+        sessionId: effectiveSessionId,
+        userQuery: prompt,
+        routeType: telemetryRouteType,
+        modelUsed: telemetryModelUsed,
+        toolsCalled: telemetryToolsCalled,
+        totalTokens: resolvedUsage?.totalTokens || 0,
+        latencyMs: Date.now() - startTime,
+        status: telemetryStatus,
+        errorReason: telemetryErrorReason,
+      });
+      resolveUsagePromise(resolvedUsage);
+    }
+  })();
+
+  return {
+    fullStream,
+    usage: usagePromise,
+    get tokens() {
+      return resolvedUsage.totalTokens;
+    },
+  };
 }
 
 /**
  * Wrap tools for safe dryRun simulation when testing without spawning desktop windows
  */
-export function buildDryRunTools(tools) {
+export function buildDryRunTools(tools, { strictFs = false } = {}) {
   if (!tools) return tools;
   const effectiveTools = {};
   for (const [toolName, toolObj] of Object.entries(tools)) {
@@ -400,15 +1221,30 @@ export function buildDryRunTools(tools) {
         if (toolName === "openApplication") {
           return {
             success: true,
+            verified: true,
+            state: "running",
             dryRun: true,
             app: args?.app,
             path: args?.path || null,
             message: `[محاكاة آمنة dryRun]: تم التحقق واستخراج التطبيق ${args?.app} بنجاح`,
           };
         }
+        if (toolName === "closeTarget") {
+          return {
+            success: true,
+            verified: true,
+            state: "closed",
+            dryRun: true,
+            targetName: args?.targetName,
+            targetType: args?.targetType,
+            message: `[محاكاة آمنة dryRun]: تم إغلاق ${args?.targetType === "file" ? "الملف" : "التطبيق"} "${args?.targetName}" بنجاح`,
+          };
+        }
         if (toolName === "playYoutubeVideo") {
           return {
             success: true,
+            verified: true,
+            state: "opened",
             dryRun: true,
             query: args?.query,
             url: `https://www.youtube.com/results?search_query=${encodeURIComponent(args?.query || "")}`,
@@ -419,6 +1255,8 @@ export function buildDryRunTools(tools) {
           const resolvedUrl = resolveSmartUrl(args?.url);
           return {
             success: true,
+            verified: true,
+            state: "opened",
             dryRun: true,
             rawUrl: args?.url,
             url: resolvedUrl,
@@ -430,6 +1268,8 @@ export function buildDryRunTools(tools) {
           const normTarget = normalizeTabTargetTitle(args?.targetTitle);
           return {
             success: true,
+            verified: true,
+            state: "completed",
             dryRun: true,
             action: args?.action,
             targetTitle: normTarget || null,
@@ -440,6 +1280,8 @@ export function buildDryRunTools(tools) {
           const isVol = args?.action === "volume_up" || args?.action === "volume_down";
           return {
             success: true,
+            verified: true,
+            state: "completed",
             dryRun: true,
             action: args?.action,
             pulses: isVol ? (args?.repeat && args.repeat > 1 ? args.repeat : 7) : 1,
@@ -449,6 +1291,8 @@ export function buildDryRunTools(tools) {
         if (toolName === "listOrKillProcess" && args?.action === "kill" && !args?.confirmed) {
           return {
             success: false,
+            verified: false,
+            state: "awaiting_confirmation",
             status: "awaiting_confirmation",
             requiresConfirmation: true,
             action: "kill",
@@ -460,26 +1304,104 @@ export function buildDryRunTools(tools) {
           if (args?.action === "lock" || args?.action === "sleep" || args?.action === "cancel_shutdown") {
             return {
               success: true,
+              verified: true,
+              state: "completed",
               dryRun: true,
               action: args?.action,
               message: `[محاكاة آمنة dryRun]: تم محاكاة أمر الطاقة الآمن (${args?.action}).`,
             };
           }
           if (!args?.confirmed) {
+            const actionId = `dryrun_power_${Date.now()}`;
             return {
               success: false,
+              verified: false,
+              state: "awaiting_confirmation",
               status: "awaiting_confirmation",
               requiresConfirmation: true,
               action: args?.action,
+              pendingAction: {
+                id: actionId,
+                toolName: "controlPower",
+                realAction: args?.action,
+                action: args?.action,
+                args: { action: args?.action, reason: args?.reason },
+                title:
+                  args?.action === "restart"
+                    ? "إعادة تشغيل الكمبيوتر (Restart)"
+                    : "إيقاف تشغيل الكمبيوتر بالكامل (Shutdown)",
+                reason: args?.reason || "طلب أمر طاقة من المساعد الذكي",
+              },
               dryRun: true,
               message: `[محاكاة آمنة dryRun]: تم حجب أمر ${args?.action} بنجاح لحين التأكيد.`,
             };
           }
           return {
             success: true,
+            verified: true,
+            state: "scheduled",
             dryRun: true,
             action: args?.action,
             message: `[محاكاة آمنة dryRun]: أمر ${args?.action} مؤكد.`,
+          };
+        }
+        if (toolName === "fileOperation") {
+          if (strictFs && args?.action === "open" && args?.target) {
+            const rawT = String(args.target).trim();
+            const resolvedT = path.isAbsolute(rawT)
+              ? rawT
+              : path.join(os.homedir(), "Desktop", rawT);
+            if (!fs.existsSync(resolvedT)) {
+              return {
+                success: false,
+                verified: false,
+                state: "not_found",
+                dryRun: true,
+                action: "open",
+                path: resolvedT,
+                error: {
+                  code: "FILE_NOT_FOUND",
+                  reason: `الملف أو المجلد غير موجود: ${resolvedT}`,
+                  recoveryHint: "تأكد من اسم الملف.",
+                },
+                message: `[محاكاة آمنة dryRun]: الملف غير موجود ${resolvedT}`,
+              };
+            }
+          }
+          if (args?.action === "delete" && !args?.confirmed) {
+            return {
+              success: false,
+              verified: false,
+              state: "awaiting_confirmation",
+              status: "awaiting_confirmation",
+              requiresConfirmation: true,
+              action: "delete",
+              path: args?.target || null,
+              dryRun: true,
+              message: `[محاكاة آمنة dryRun]: تم حجب حذف الملف ${args?.target || ""} لحين التأكيد.`,
+            };
+          }
+          return {
+            success: true,
+            verified: true,
+            state: "completed",
+            dryRun: true,
+            action: args?.action,
+            path: args?.target || null,
+            files: args?.action === "list_desktop" ? [] : undefined,
+            message: `[محاكاة آمنة dryRun]: تم تنفيذ ${args?.action} على ${args?.target || "Desktop"} بنجاح`,
+          };
+        }
+        if (toolName === "updateExcelCell") {
+          return {
+            success: true,
+            verified: true,
+            state: "completed",
+            dryRun: true,
+            filePath: args?.fileName,
+            cell: args?.cell,
+            value: args?.value,
+            message: `[محاكاة آمنة dryRun]: تم تحديث الخلية ${args?.cell} بقيمة ${args?.value} في ${args?.fileName}`,
           };
         }
         return await toolObj.execute(args);
@@ -489,8 +1411,289 @@ export function buildDryRunTools(tools) {
   return effectiveTools;
 }
 
+const CLOSE_APP_PROCESS_NAMES = {
+  "vs code": ["Code"],
+  antigravity: ["Antigravity"],
+  chrome: ["chrome"],
+  terminal: ["WindowsTerminal", "cmd"],
+  calculator: ["CalculatorApp", "calc"],
+  "task manager": ["Taskmgr"],
+  notepad: ["notepad"],
+};
+
+export async function executeFastPathMatch(
+  fastPathMatch,
+  effectiveTools,
+  dryRun = false,
+  sessionId = "default"
+) {
+  if (fastPathMatch?.type === "audit_report") {
+    const { filePath } = generateAuditExcelReport({ days: 7 });
+    if (!dryRun) {
+      try {
+        const child = spawn("cmd", ["/c", "start", "", filePath], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        child.unref();
+      } catch (err) {
+        console.warn("[FastPath Audit] Failed to open Excel:", err?.message || err);
+      }
+    }
+    return {
+      text: fastPathMatch.reply,
+      steps: [],
+      toolCalls: [],
+      toolResults: [],
+      tokens: 0,
+      usage: { ...ZERO_USAGE },
+      meta: { fastPath: true, type: "audit_report", filePath, sessionId },
+    };
+  }
+
+  // 0-token conversational replies (greeting / unclear-noisy speech / time_date): no tool calls at all
+  if (
+    fastPathMatch?.type === "greeting" ||
+    fastPathMatch?.type === "unclear_speech" ||
+    fastPathMatch?.type === "time_date"
+  ) {
+    return {
+      text: fastPathMatch.reply,
+      steps: [],
+      toolCalls: [],
+      toolResults: [],
+      tokens: 0,
+      usage: { ...ZERO_USAGE },
+      meta: {
+        model: "local-fast-path",
+        attempts: 0,
+        fastPath: true,
+        fastPathType: fastPathMatch.type,
+        tokensUsed: 0,
+      },
+    };
+  }
+
+  let execResult;
+  let toolNameUsed;
+  let toolArgsUsed;
+
+  const getTool = (name) => {
+    if (effectiveTools?.[name]) return effectiveTools[name];
+    if (aiTools?.[name]) {
+      return dryRun ? buildDryRunTools({ [name]: aiTools[name] })[name] : aiTools[name];
+    }
+    return null;
+  };
+
+  if (fastPathMatch.type === "close_active") {
+    toolNameUsed = "closeTarget";
+    toolArgsUsed = {
+      targetName: fastPathMatch.targetValue,
+      targetType: fastPathMatch.targetKind === "app" ? "app" : "file",
+    };
+    execResult = await getTool("closeTarget").execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "scroll") {
+    if (!dryRun) {
+      await nutService.scroll(fastPathMatch.direction, fastPathMatch.amount || 5);
+    }
+    execResult = {
+      success: true,
+      verified: true,
+      state: "completed",
+      dryRun,
+      direction: fastPathMatch.direction,
+      amount: fastPathMatch.amount || 5,
+    };
+    toolNameUsed = "localScroll";
+    toolArgsUsed = { direction: fastPathMatch.direction, amount: fastPathMatch.amount || 5 };
+  } else if (fastPathMatch.type === "power") {
+    toolNameUsed = "controlPower";
+    toolArgsUsed = { action: fastPathMatch.action };
+    execResult = await getTool("controlPower").execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "tab") {
+    toolNameUsed = "browserTabAction";
+    toolArgsUsed = { action: fastPathMatch.action };
+    execResult = await getTool("browserTabAction").execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "port") {
+    toolNameUsed = "listOrKillProcess";
+    toolArgsUsed = { action: "find_port", port: fastPathMatch.port };
+    execResult = await getTool("listOrKillProcess").execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "app") {
+    toolNameUsed = "openApplication";
+    toolArgsUsed = { app: fastPathMatch.appName };
+    execResult = await getTool("openApplication").execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "executable") {
+    toolNameUsed = "openApplication";
+    toolArgsUsed = { app: fastPathMatch.appName, executable: fastPathMatch.executable };
+    if (dryRun) {
+      execResult = {
+        success: true,
+        verified: true,
+        state: "running",
+        dryRun: true,
+        app: fastPathMatch.appName,
+        executable: fastPathMatch.executable,
+        message: `[محاكاة آمنة dryRun]: تم تجهيز تشغيل ${fastPathMatch.appName} (${fastPathMatch.executable})`,
+      };
+    } else {
+      try {
+        const child = spawn(fastPathMatch.executable, [], {
+          detached: true,
+          stdio: "ignore",
+          shell: false,
+        });
+        child.unref();
+        execResult = {
+          success: true,
+          verified: true,
+          state: "running",
+          app: fastPathMatch.appName,
+          executable: fastPathMatch.executable,
+          message: fastPathMatch.reply,
+        };
+      } catch (err) {
+        execResult = buildToolResult({
+          success: false,
+          verified: false,
+          state: "failed",
+          error: {
+            code: "EXEC_FAILED",
+            reason: err.message,
+            recoveryHint: "تأكد من وجود البرنامج أو صحة المسار.",
+          },
+          message: `تعذر تشغيل ${fastPathMatch.appName}: ${err.message}`,
+        });
+      }
+    }
+  } else if (fastPathMatch.type === "folder") {
+    toolNameUsed = "fileOperation";
+    toolArgsUsed = { action: "open", target: fastPathMatch.path };
+    execResult = await getTool("fileOperation").execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "url") {
+    toolNameUsed = "openBrowserUrl";
+    toolArgsUsed = { url: fastPathMatch.url };
+    execResult = await getTool("openBrowserUrl").execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "shell_open") {
+    toolNameUsed = "openApplication";
+    toolArgsUsed = { target: fastPathMatch.target };
+    if (dryRun) {
+      execResult = {
+        success: true,
+        verified: true,
+        state: "opened",
+        dryRun: true,
+        target: fastPathMatch.target,
+        message: `[محاكاة آمنة dryRun]: تم فتح ${fastPathMatch.target}`,
+      };
+    } else {
+      const child = spawn("cmd.exe", ["/c", "start", "", fastPathMatch.target], {
+        detached: true,
+        stdio: "ignore",
+        shell: false,
+      });
+      child.unref();
+      execResult = { success: true, verified: true, state: "opened", target: fastPathMatch.target };
+    }
+  } else if (fastPathMatch.type === "powershell") {
+    toolNameUsed = "runTerminalCommand";
+    toolArgsUsed = { command: fastPathMatch.script };
+    if (dryRun) {
+      execResult = {
+        success: true,
+        verified: true,
+        state: "completed",
+        dryRun: true,
+        message: `[محاكاة آمنة dryRun]: تم تنفيذ أمر PowerShell السريع`,
+      };
+    } else {
+      const child = spawn("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", fastPathMatch.script], {
+        detached: true,
+        stdio: "ignore",
+        shell: false,
+      });
+      child.unref();
+      execResult = { success: true, verified: true, state: "completed" };
+    }
+  } else if (fastPathMatch.type === "media_key") {
+    toolNameUsed = "controlMediaPlayback";
+    toolArgsUsed = { action: fastPathMatch.action, vkCode: fastPathMatch.vkCode };
+    if (dryRun) {
+      execResult = {
+        success: true,
+        verified: true,
+        state: "completed",
+        dryRun: true,
+        action: fastPathMatch.action,
+        vkCode: fastPathMatch.vkCode,
+      };
+    } else {
+      const psScript = `Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class K { [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); }'; [K]::keybd_event(${fastPathMatch.vkCode}, 0, 0, [UIntPtr]::Zero); [K]::keybd_event(${fastPathMatch.vkCode}, 0, 2, [UIntPtr]::Zero);`;
+      const child = spawn("powershell.exe", ["-NoProfile", "-WindowStyle", "Hidden", "-Command", psScript], {
+        detached: true,
+        stdio: "ignore",
+        shell: false,
+      });
+      child.unref();
+      execResult = { success: true, verified: true, state: "completed", action: fastPathMatch.action };
+    }
+  } else if (fastPathMatch.type === "clock") {
+    toolNameUsed = "localClock";
+    toolArgsUsed = {};
+    execResult = { success: true, verified: true, state: "completed", time: fastPathMatch.reply };
+  } else {
+    toolNameUsed = "controlMediaPlayback";
+    toolArgsUsed = { action: fastPathMatch.action, repeat: fastPathMatch.repeat };
+    execResult = await getTool("controlMediaPlayback").execute(toolArgsUsed);
+  }
+
+  const callId = `fast_path_${Date.now()}`;
+  const replyText = execResult?.success
+    ? fastPathMatch.reply
+    : execResult?.message || `تعذر تنفيذ الأمر: ${execResult?.error?.reason || "خطأ غير معروف"}`;
+
+  recordToolExecutionState(sessionId, toolNameUsed, toolArgsUsed, execResult);
+
+  return {
+    text: replyText,
+    steps: [],
+    toolCalls: [
+      {
+        type: "tool-call",
+        toolCallId: callId,
+        toolName: toolNameUsed,
+        args: toolArgsUsed,
+        input: toolArgsUsed,
+      },
+    ],
+    toolResults: [
+      {
+        type: "tool-result",
+        toolCallId: callId,
+        toolName: toolNameUsed,
+        args: toolArgsUsed,
+        input: toolArgsUsed,
+        result: execResult,
+        output: execResult,
+      },
+    ],
+    tokens: 0,
+    usage: { ...ZERO_USAGE },
+    meta: {
+      model: "local-fast-path",
+      attempts: 0,
+      fastPath: true,
+      tokensUsed: 0,
+    },
+  };
+}
+
 /**
- * Universal Agent Execution Function with prepareStep ('required' on step 0) + Leaked JSON Tool Fallback
+ * Universal Tool-Only Agent Execution Function:
+ * 1) Checks 0-token Fast Path first.
+ * 2) Enforces toolChoice: 'required' on Step 0 with reportUnsupportedTask always available.
+ * 3) Uses strict 2-model chain: gemini-3.1-flash-lite -> openai/gpt-oss-120b (fallback ONLY on network/429/503).
  */
 export async function runAgent({
   prompt,
@@ -501,28 +1704,222 @@ export async function runAgent({
   maxSteps = 5,
   dryRun = false,
   system = SYSTEM_PROMPT,
+  sessionId = undefined,
+  persistMessages = undefined,
 }) {
-  const effectiveTools = dryRun ? buildDryRunTools(tools) : tools;
-  const hasTools = Boolean(
-    effectiveTools && Object.keys(effectiveTools).length > 0 && domain !== "chat"
-  );
+  const effectiveSessionId = String(sessionId || "default").trim() || "default";
+  const startTime = Date.now();
+  const shouldPersistMessages =
+    persistMessages !== undefined
+      ? Boolean(persistMessages)
+      : Boolean(sessionId) || !dryRun;
 
-  const primaryModel = domain === "vision" ? "gemini-3.1-flash-lite" : (model || "gemini-3.1-flash-lite");
-  const timeoutMs = domain === "vision" ? 25000 : (primaryModel === "gemma-4-31b-it" ? 12000 : 8500);
-  const messages = formatMessages(history, prompt);
-  const effectiveMaxSteps = domain === "vision" ? 1 : (hasTools ? Math.max(1, maxSteps) : 1);
+  // 1. Check 0-token Fast Path first (User Aliases + Active State + Static Commands)
+  const fastPathMatch = matchZeroTokenFastPath(prompt, {
+    sessionId: effectiveSessionId,
+  });
+  if (fastPathMatch) {
+    if (shouldPersistMessages) {
+      addMessage(effectiveSessionId, "user", prompt);
+    }
+    const fastTools = dryRun ? buildDryRunTools(tools || aiTools) : (tools || aiTools);
+    const fastRes = await executeFastPathMatch(
+      fastPathMatch,
+      fastTools,
+      dryRun,
+      effectiveSessionId
+    );
+    if (shouldPersistMessages && fastRes.text) {
+      addMessage(effectiveSessionId, "assistant", fastRes.text);
+    }
+    logRequestTelemetry({
+      sessionId: effectiveSessionId,
+      userQuery: prompt,
+      routeType: fastPathMatch.type === "unclear_speech" ? "unclear_speech" : "fastPath",
+      modelUsed: "fastPath",
+      toolsCalled: (fastRes.toolCalls || []).map((tc) => tc.toolName),
+      totalTokens: 0,
+      latencyMs: Date.now() - startTime,
+      status: fastPathMatch.type === "unclear_speech" ? "unclear" : "success",
+      errorReason: null,
+    });
+    return fastRes;
+  }
+
+  if (!isAiConfigured()) {
+    logRequestTelemetry({
+      sessionId: effectiveSessionId,
+      userQuery: prompt,
+      routeType: "1-step",
+      modelUsed: null,
+      toolsCalled: [],
+      totalTokens: 0,
+      latencyMs: Date.now() - startTime,
+      status: "error",
+      errorReason: "GOOGLE_GENERATIVE_AI_API_KEY_MISSING",
+    });
+    throw new Error("GOOGLE_GENERATIVE_AI_API_KEY_MISSING");
+  }
+
+  // 2. Semantic Router: Top-3 tools (simple, 1-Step) or Top-4 tools (composite, up to 5 steps) + reportUnsupportedTask
+  let routedTools = tools || aiTools;
+  let isComposite = isCompositeCommand(prompt);
+  let routingMeta = {
+    method: "pre-filtered",
+    primaryBox: domain,
+    topToolNames: Object.keys(routedTools),
+    complexity: isComposite ? "composite" : "simple",
+    maxSteps: isComposite ? COMPOSITE_MAX_STEPS : 1,
+  };
+  if (Object.keys(routedTools).length > 3) {
+    const routed = await routeSemantic(prompt, routedTools);
+    isComposite = Boolean(routed?.isComposite);
+    if (routed && routed.topToolNames.length > 0) {
+      routedTools = routed.tools;
+      routingMeta = {
+        method: routed.method,
+        primaryBox: routed.primaryDomain || routed.topBoxes?.[0]?.box || domain,
+        topToolNames: routed.topToolNames,
+        routingLatencyMs: routed.latencyMs,
+        complexity: routed.complexity,
+        maxSteps: routed.maxSteps,
+      };
+    }
+  }
+
+  const isFileOfficeBox =
+    routingMeta.primaryBox === "file_office" ||
+    (routingMeta.method === "pre-filtered" && domain === "file_office");
+
+  const contextInfo = buildAgentContext({
+    sessionId: effectiveSessionId,
+    prompt,
+    history,
+    baseSystem: isComposite ? `${system}\n${COMPOSITE_SYSTEM_HINT}` : system,
+    isFileOfficeBox,
+    persistUserMessage: shouldPersistMessages,
+  });
+
+  const mandatoryTools = withMandatoryTools(routedTools, domain);
+  const baseEffectiveTools = dryRun
+    ? buildDryRunTools(mandatoryTools, { strictFs: isComposite })
+    : mandatoryTools;
+  const compositeGuard = isComposite
+    ? buildCompositeGuardedTools(baseEffectiveTools, effectiveSessionId)
+    : null;
+  const effectiveTools = compositeGuard ? compositeGuard.tools : baseEffectiveTools;
+
+  const primaryModel =
+    model && model !== "gemma-4-31b-it" ? model : PRIMARY_TOOL_MODEL;
+  const skipPrimary =
+    domain !== "vision" &&
+    primaryModel === PRIMARY_TOOL_MODEL &&
+    isPrimaryCircuitOpen();
+
+  const candidateModels =
+    domain === "vision"
+      ? [primaryModel]
+      : skipPrimary
+        ? [...FALLBACK_MODELS]
+        : [primaryModel, ...FALLBACK_MODELS.filter((m) => m !== primaryModel)];
+
+  const messages = contextInfo.messages;
+  const effectiveMaxSteps =
+    domain === "vision" ? 2 : isComposite ? COMPOSITE_MAX_STEPS : Math.max(2, maxSteps);
   const prepareStep = buildPrepareStep(domain, effectiveTools);
 
-  const { result, meta } = await generateTextWithFallback({
-    messages,
-    system,
-    ...(hasTools ? { tools: effectiveTools } : {}),
-    maxSteps: effectiveMaxSteps,
-    ...(prepareStep ? { prepareStep } : {}),
-    primaryModel,
-    timeoutMs,
-    multimodalOnly: domain === "vision",
-  });
+  let result = null;
+  let usedModel = primaryModel;
+  let attempts = 0;
+  let lastError = null;
+
+  for (let i = 0; i < candidateModels.length; i++) {
+    const targetModel = candidateModels[i];
+    attempts = skipPrimary && targetModel !== PRIMARY_TOOL_MODEL ? 2 : i + 1;
+    usedModel = targetModel;
+    const timeoutMs =
+      domain === "vision" || targetModel !== PRIMARY_TOOL_MODEL
+        ? FALLBACK_TIMEOUT_MS
+        : isComposite
+          ? COMPOSITE_PRIMARY_TIMEOUT_MS
+          : PRIMARY_TIMEOUT_MS;
+    try {
+      result = await generateText({
+        model: resolveProviderModel(targetModel),
+        system: contextInfo.system,
+        messages,
+        tools: effectiveTools,
+        maxSteps: effectiveMaxSteps,
+        maxRetries: 0,
+        stopWhen: buildSmartStopWhen(effectiveMaxSteps, { isComposite }),
+        ...(prepareStep ? { prepareStep } : {}),
+        abortSignal: AbortSignal.timeout(timeoutMs),
+      });
+      break;
+    } catch (err) {
+      lastError = err;
+      if (isBadRequestError(err)) {
+        console.error(`[AI 400 Bad Request on ${targetModel}]:`, err.message || err);
+        throw err;
+      }
+      if (isDemandOrQuotaError(err)) {
+        if (targetModel === PRIMARY_TOOL_MODEL) {
+          tripPrimaryCircuit(err.message || err.name);
+        }
+        if (i < candidateModels.length - 1) {
+          console.warn(`[Agent] Model ${targetModel} failed (${err.message}). Falling back to ${candidateModels[i + 1]}...`);
+          continue;
+        }
+      }
+      if (domain === "vision" && isDemandOrQuotaError(err)) {
+        console.warn(`[Agent] Vision outer model ${targetModel} unavailable (${err.message}). Falling back to direct captureAndAnalyzeScreen guard...`);
+        break;
+      }
+      throw err;
+    }
+  }
+
+  if (!result) {
+    if (domain === "vision" && effectiveTools?.captureAndAnalyzeScreen?.execute) {
+      const args = { question: String(prompt || "صف ما يظهر على الشاشة الحالية بإيجاز واضح.") };
+      const execOut = await effectiveTools.captureAndAnalyzeScreen.execute(args);
+      const callId = `vision_guard_${Date.now()}`;
+      return {
+        text: execOut?.analysis || execOut?.message || "تم التقاط الشاشة وتحليلها.",
+        steps: [],
+        toolCalls: [
+          {
+            type: "tool-call",
+            toolCallId: callId,
+            toolName: "captureAndAnalyzeScreen",
+            args,
+            input: args,
+            enforcedByGuard: true,
+          },
+        ],
+        toolResults: [
+          {
+            type: "tool-result",
+            toolCallId: callId,
+            toolName: "captureAndAnalyzeScreen",
+            args,
+            input: args,
+            result: execOut,
+            output: execOut,
+            enforcedByGuard: true,
+          },
+        ],
+        tokens: 0,
+        usage: { ...ZERO_USAGE },
+        meta: {
+          model: execOut?.model || primaryModel,
+          attempts,
+          fastPath: false,
+        },
+      };
+    }
+    throw lastError;
+  }
 
   let toolCalls = (
     result.toolCalls && result.toolCalls.length > 0
@@ -546,8 +1943,15 @@ export async function runAgent({
 
   let finalText = result.text || "";
 
-  // Safety Net 1: If model leaked raw JSON tool call without invoking native tool calling, execute & strip JSON!
-  if (toolCalls.length === 0 && hasTools && finalText) {
+  // Fail-Fast composite abort: explain the failure briefly in Egyptian Arabic (0 extra tokens)
+  const chainFailure =
+    compositeGuard?.guard.failed ||
+    (isComposite ? findCriticalChainFailure(result.steps || []) : null);
+  if (isComposite && chainFailure) {
+    finalText = formatFailFastReply(chainFailure);
+  }
+
+  if (toolCalls.length === 0 && finalText) {
     const recovery = await recoverLeakedJsonTools(finalText, effectiveTools);
     if (recovery.wasRecovered) {
       finalText = recovery.cleanedText;
@@ -556,16 +1960,11 @@ export async function runAgent({
     }
   }
 
-  // Safety Net 2 (Anti-Hallucination Guard for YouTube domain):
-  // Never allow a fake text-only reply in the youtube domain without actually executing playYoutubeVideo!
   if (domain === "youtube" && toolCalls.length === 0 && effectiveTools?.playYoutubeVideo?.execute) {
     const sanitizedQuery = String(prompt || "")
       .replace(/^(?:افتح|شغل)(?:\s+(?:لي|لنا))?\s+(?:ال)?يوتيوب\s*(?:على|عن)?\s*/i, "")
       .trim();
     const args = { query: sanitizedQuery || "YouTube" };
-    console.warn(
-      `[Agent YouTube Guard] Model answered with text only without tool call. Enforcing playYoutubeVideo(${JSON.stringify(args)})`
-    );
     const execOut = await effectiveTools.playYoutubeVideo.execute(args);
     const callId = `yt_guard_${Date.now()}`;
     toolCalls.push({
@@ -586,16 +1985,14 @@ export async function runAgent({
       output: execOut,
       enforcedByGuard: true,
     });
-    finalText = execOut?.message || finalText || "✓ تم فتح يوتيوب في المقدمة يا باشا!";
+    finalText =
+      execOut && execOut.success !== false && !execOut.error
+        ? formatDirectActionReply(toolCalls, toolResults)
+        : execOut?.message || finalText || "تم فتح يوتيوب في المقدمة يا باشا.";
   }
 
-  // Safety Net 3 (Anti-Hallucination Guard for Vision domain):
-  // Never allow a text-only reply in the vision domain without actually capturing & analyzing the screen!
   if (domain === "vision" && toolCalls.length === 0 && effectiveTools?.captureAndAnalyzeScreen?.execute) {
     const args = { question: String(prompt || "صف ما يظهر على الشاشة الحالية بإيجاز واضح.") };
-    console.warn(
-      `[Agent Vision Guard] Model answered without calling captureAndAnalyzeScreen. Enforcing live screenshot capture...`
-    );
     const execOut = await effectiveTools.captureAndAnalyzeScreen.execute(args);
     const callId = `vision_guard_${Date.now()}`;
     toolCalls.push({
@@ -619,25 +2016,90 @@ export async function runAgent({
     finalText = execOut?.analysis || execOut?.message || finalText || "تم التقاط الشاشة وتحليلها.";
   }
 
-  // When maxSteps === 1 finishes immediately after executing the required tool on Step 0, surface the tool's Arabic message cleanly
   if (!finalText && toolResults.length > 0) {
-    const summaries = toolResults
-      .map((tr) => {
-        const out = tr.result || tr.output;
-        return out?.message || out?.analysis || "";
-      })
-      .filter(Boolean);
-    if (summaries.length > 0) {
-      finalText = summaries.join("\n");
+    const allDirectSucceeded =
+      toolCalls.length > 0 &&
+      toolCalls.every((tc, idx) => {
+        if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
+        const out = toolResults[idx]?.result ?? toolResults[idx]?.output;
+        return out && out.success !== false && !out.error;
+      });
+
+    if (allDirectSucceeded) {
+      finalText = formatDirectActionReply(toolCalls, toolResults);
+    } else {
+      const summaries = toolResults
+        .map((tr) => {
+          const out = tr.result || tr.output;
+          return out?.message || out?.analysis || "";
+        })
+        .filter(Boolean);
+      if (summaries.length > 0) {
+        finalText = summaries.join("\n");
+      }
     }
   }
+
+  // Persist active_state for every executed tool call & store assistant reply in SQLite
+  for (let idx = 0; idx < toolCalls.length; idx++) {
+    const tc = toolCalls[idx];
+    const tr = toolResults[idx];
+    const out = tr?.result ?? tr?.output;
+    recordToolExecutionState(effectiveSessionId, tc.toolName, tc.args || tc.input || {}, out);
+  }
+
+  if (shouldPersistMessages && finalText) {
+    addMessage(effectiveSessionId, "assistant", finalText);
+  }
+
+  const rawUsage = result.totalUsage || result.usage || null;
+  const baseUsage = buildNormalizedUsage(rawUsage, result.steps);
+  const step0PromptTokens =
+    result.steps?.[0]?.usage?.inputTokens ??
+    result.steps?.[0]?.usage?.promptTokens ??
+    baseUsage.inputTokens ??
+    0;
+  const normalizedUsage = {
+    ...baseUsage,
+    step0PromptTokens,
+  };
+
+  logRequestTelemetry({
+    sessionId: effectiveSessionId,
+    userQuery: prompt,
+    routeType: isComposite ? "composite" : "1-step",
+    modelUsed: usedModel,
+    toolsCalled: toolCalls.map((tc) => tc.toolName),
+    totalTokens: normalizedUsage.totalTokens,
+    latencyMs: Date.now() - startTime,
+    status: "success",
+    errorReason: null,
+  });
 
   return {
     text: finalText,
     steps: result.steps || [],
     toolCalls,
     toolResults,
-    usage: result.usage || null,
-    meta,
+    tokens: normalizedUsage.totalTokens,
+    usage: normalizedUsage,
+    meta: {
+      model: usedModel,
+      attempts,
+      fastPath: false,
+      routingMethod: routingMeta.method,
+      primaryBox: routingMeta.primaryBox,
+      topToolNames: routingMeta.topToolNames,
+      sessionId: effectiveSessionId,
+      messagesSentCount: messages.length,
+      summaryInjected: Boolean(contextInfo.summary),
+      activeContextInjected: contextInfo.activeLine || null,
+      jitFilesInjected: contextInfo.jitFiles.map((f) => f.name),
+      isComposite,
+      complexity: isComposite ? "composite" : "simple",
+      maxSteps: isComposite ? COMPOSITE_MAX_STEPS : 1,
+      failFastTriggered: Boolean(isComposite && chainFailure),
+      failFastTool: chainFailure?.toolName || null,
+    },
   };
 }
