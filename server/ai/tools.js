@@ -30,4 +30,4 @@ export const aiTools = {
   reportUnsupportedTask,
 };
 
-export { systemPower, mediaControl, appLauncher, reportUnsupportedTask };
+export { systemPower, mediaControl, appLauncher };

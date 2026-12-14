@@ -18,6 +18,7 @@ import { routeCommand, filterToolsByDomain } from "../ai/router.js";
 import { aiTools } from "../ai/tools.js";
 import { controlMediaPlayback } from "../ai/tools/youtubeTools.js";
 import { matchZeroTokenFastPath } from "../ai/fastPath.js";
+import { synthesizeEgyptianSpeech } from "../ai/ttsService.js";
 import { getForegroundWindowInfo } from "../ai/utils/windowsShell.js";
 
 export { matchZeroTokenFastPath };
@@ -845,9 +846,20 @@ export function setupSocketHandler(io) {
               usagePayload = buildUsagePayload(usage);
             } catch (_) { }
 
+            let audioBase64 = null;
+            if (fullText) {
+              try {
+                const audioBuffer = await synthesizeEgyptianSpeech(fullText, "ar-EG-SalmaNeural");
+                audioBase64 = audioBuffer.toString("base64");
+              } catch (ttsErr) {
+                console.error("[TTS Socket Error]:", ttsErr?.message || ttsErr);
+              }
+            }
+
             streamSucceeded = true;
             socket.emit("ai_stream_done", {
               text: fullText || "",
+              audioBase64,
               model: currentModel,
               executedTools,
               pendingAction,

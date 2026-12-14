@@ -65,7 +65,7 @@ const ZAKA_AUTO_DISARM_MS = 10 * 60 * 1000;
 // 6-second awake window after saying "ظاظا" alone before returning to standby
 const ZAKA_AWAKE_WINDOW_MS = 6000;
 // 1500ms (1.5s) Balanced Silence Commit Delay so user is not cut off mid-sentence
-const SILENCE_DEBOUNCE_MS = 1500;
+const SILENCE_DEBOUNCE_MS = 2500;
 // 250ms safe cooldown after abort()/TTS end before starting a fresh SpeechRecognition session
 const RECOGNITION_RESTART_DELAY_MS = 250;
 
@@ -95,6 +95,7 @@ export default function AiAgentTab() {
   const [speechSupported, setSpeechSupported] = useState(true);
 
   const recognitionRef = useRef(null);
+  const unlockedAudioRef = useRef(null);
   const isListeningRef = useRef(false);
   const isZakaModeRef = useRef(false);
   const zakaPhaseRef = useRef("off");
@@ -292,7 +293,7 @@ export default function AiAgentTab() {
 
   // Socket listeners for streaming AI responses & errors
 const speakEgyptian = useCallback(
-    async (text) => {
+    async (text, audioBase64 = null) => {
       if (isMuted) return;
       if (!text || typeof text !== "string" || !text.trim()) return;
 
@@ -341,7 +342,29 @@ const speakEgyptian = useCallback(
         window.speechSynthesis.speak(utterance);
       };
 
+      const playAudioSrc = async (src, revokeUrl = null) => {
+        const audio = unlockedAudioRef.current || new Audio();
+        unlockedAudioRef.current = audio;
+        currentAudioRef.current = audio;
+        audio.src = src;
+        audio.onended = () => {
+          if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+          currentAudioRef.current = null;
+        };
+        audio.onerror = () => {
+          if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+          currentAudioRef.current = null;
+          fallbackSpeak();
+        };
+        await audio.play();
+      };
+
       try {
+        if (audioBase64) {
+          await playAudioSrc(`data:audio/mpeg;base64,${audioBase64}`);
+          return;
+        }
+
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 4000);
 
@@ -357,20 +380,9 @@ const speakEgyptian = useCallback(
         if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
-        const audio = new Audio(url);
-        currentAudioRef.current = audio;
-        audio.onended = () => {
-          URL.revokeObjectURL(url);
-          currentAudioRef.current = null;
-        };
-        audio.onerror = () => {
-          URL.revokeObjectURL(url);
-          currentAudioRef.current = null;
-          fallbackSpeak();
-        };
-        await audio.play();
+        await playAudioSrc(url, url);
       } catch (err) {
-        console.warn("[/api/tts failed, using Web Speech fallback]:", err?.message || err);
+        console.warn("[TTS playback failed, using Web Speech fallback]:", err?.message || err);
         fallbackSpeak();
       }
     },
@@ -432,12 +444,15 @@ const speakEgyptian = useCallback(
           },
         ]);
         if (finalText && !data?.error && !data?.requiresConfirmation) {
-          speakEgyptian(finalText);
+          speakEgyptian(finalText, data?.audioBase64 || null);
         }
       }
 
       if (finalText && isZakaModeRef.current && !data?.error && !data?.requiresConfirmation) {
-        speakReplyRef.current?.(finalText, { resumePhase: "standby" });
+        speakReplyRef.current?.(finalText, {
+          resumePhase: "standby",
+          audioBase64: data?.audioBase64 || null,
+        });
       }
 
       if (data?.pendingAction) {
@@ -685,6 +700,16 @@ const speakEgyptian = useCallback(
       }, 6000);
 
       try {
+        const audio = unlockedAudioRef.current || new Audio();
+        unlockedAudioRef.current = audio;
+        if (options.audioBase64) {
+          audio.src = `data:audio/mpeg;base64,${options.audioBase64}`;
+          audio.onended = () => resumeAfterSpeech();
+          audio.onerror = () => resumeAfterSpeech();
+          await audio.play();
+          return;
+        }
+
         const res = await fetch("/api/zaza/tts", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -695,7 +720,7 @@ const speakEgyptian = useCallback(
         if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
-        const audio = new Audio(url);
+        audio.src = url;
         audio.onended = () => {
           URL.revokeObjectURL(url);
           resumeAfterSpeech();
@@ -1307,8 +1332,34 @@ const speakEgyptian = useCallback(
     restartRecognitionSafely("standby");
   };
 
+  // Unlock Chrome audio autoplay & Web Speech API inside user gesture (mic/send click)
+  const unlockAudioPlayback = () => {
+    try {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+      }
+      if (!unlockedAudioRef.current) {
+        unlockedAudioRef.current = new Audio();
+      }
+      const audio = unlockedAudioRef.current;
+      audio.src =
+        "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === "function") {
+        playPromise
+          .then(() => {
+            audio.pause();
+            audio.currentTime = 0;
+          })
+          .catch(() => {});
+      }
+      currentAudioRef.current = audio;
+    } catch (_) {}
+  };
+
   // Manual Mic button toggle (works discreetly outside ZAKA mode, or triggers immediate capture inside ZAKA mode)
   const toggleListening = () => {
+    unlockAudioPlayback();
     if (!speechSupported) {
       setSpeechError(
         "المتصفح لا يدعم Web Speech API. يُرجى استخدام متصفح Google Chrome.",
@@ -1399,6 +1450,7 @@ const speakEgyptian = useCallback(
   };
 
   const handleSendMessage = (textToSend, options = {}) => {
+    unlockAudioPlayback();
     if (!options.keepZakaAlive && isListeningRef.current && !isZakaModeRef.current) {
       stopVoiceSession();
       finalTranscriptRef.current = "";
