@@ -1,6 +1,6 @@
 import { tool } from 'ai';
 import { z } from 'zod';
-import { exec, execFile } from 'child_process';
+import { exec, execFile, execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -76,7 +76,26 @@ function resolveAppPath(appName) {
     'C:\\Users\\Public\\Desktop',
   ];
 
+  const SYSTEM_APPS = {
+    notepad: 'notepad.exe',
+    'نوت باد': 'notepad.exe',
+    'نوتباد': 'notepad.exe',
+    'المفكرة': 'notepad.exe',
+    calc: 'calc.exe',
+    calculator: 'calc.exe',
+    'الآلة الحاسبة': 'calc.exe',
+    mspaint: 'mspaint.exe',
+    paint: 'mspaint.exe',
+    'الرسام': 'mspaint.exe',
+    cmd: 'cmd.exe',
+  };
+
   const nameLower = norm.toLowerCase();
+  const sysExe = SYSTEM_APPS[nameLower];
+  if (sysExe) {
+    return { type: 'executable', path: sysExe, label: sysExe };
+  }
+
   for (const dir of searchDirs) {
     if (!fs.existsSync(dir)) continue;
     try {
@@ -87,6 +106,17 @@ function resolveAppPath(appName) {
         if (entryLower.includes(nameLower) && (entryLower.endsWith('.exe') || entryLower.endsWith('.lnk'))) {
           return { type: entryLower.endsWith('.lnk') ? 'shortcut' : 'executable', path: full, label: entry.name };
         }
+      }
+    } catch { }
+  }
+
+  // Fallback: search Windows PATH via where.exe
+  if (/^[a-zA-Z0-9_.-]+$/.test(norm)) {
+    try {
+      const out = execFileSync('where.exe', [norm], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+      const firstMatch = out.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+      if (firstMatch) {
+        return { type: 'executable', path: firstMatch, label: path.basename(firstMatch) };
       }
     } catch { }
   }

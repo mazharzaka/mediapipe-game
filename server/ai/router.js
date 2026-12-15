@@ -67,7 +67,7 @@ export const routeOutputSchema = z.object({
   directCall: z
     .object({
       tool: z.string().describe('اسم الأداة المباشرة للتنفيذ الفوري بدون LLM ثانٍ'),
-      args: z.array(z.object({ key: z.string(), value: z.string() })).optional().describe('معاملات الأداة'),
+      args: z.array(z.object({ key: z.string(), value: z.string() })).describe('معاملات الأداة (مصفوفة فارغة [] إذا لم توجد معاملات)'),
     })
     .optional()
     .describe('استخدمه فقط للمهام البسيطة الواضحة التي تنفذ بأداة واحدة مباشرة'),
@@ -390,7 +390,7 @@ export async function routeCommand(rawTranscript) {
 
     const targetModel = isComplex ? 'gemma-4-31b-it' : 'gemini-3.1-flash-lite';
     const maxSteps = isComplex ? 5 : 1;
-    const timeoutMs = isComplex ? 12000 : 6000;
+    const timeoutMs = isComplex ? 12000 : 8500;
 
     return {
       rawText,

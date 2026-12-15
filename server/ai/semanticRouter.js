@@ -20,41 +20,52 @@ export const TOOL_VECTORS_PATH = path.resolve(__dirname, "../data/tool-vectors.j
 export const TOOL_BOXES = {
   system_power: {
     description:
-      "Windows system power and status: lock screen (fast-path), sleep, restart, shutdown (HITL confirmation), open Task Manager, and inline system stats (RAM/CPU/battery).",
-    tools: ["systemPower"],
+      "Windows system admin: power control (lock, sleep, restart, shutdown), system health (RAM, disk, CPU), and network check (ping, TCP port, hosts).",
+    tools: ["system_admin"],
     keywords: [
       "لوك", "اقفل الشاشة", "سكون", "ريستارت", "إعادة تشغيل", "إطفاء", "أطفي", "أطفئ",
-      "الشاشة", "الجهاز", "التاسك مانجر", "مدير المهام", "الرامات", "الرام", "المعالج",
-      "البطارية", "النسبة", "حالة الجهاز", "كام",
+      "الرامات", "الرام", "المعالج", "البروسيسور", "الهارد", "القرص", "حالة الجهاز",
+      "شبكة", "إنترنت", "بنج", "اتشيك", "فحص الشبكه", "بنج على السيرفر", "حاله الاجهزه", "الايبيهات", "شوف كل الاجهزه",
     ],
     examples: [
-      { text: "لوك الشاشة", tool: "systemPower" },
-      { text: "اقفل الشاشة دلوقتي", tool: "systemPower" },
-      { text: "أدخل الجهاز وضع السكون", tool: "systemPower" },
-      { text: "متأكد أعمل ريستارت؟", tool: "systemPower" },
-      { text: "أطفي الجهاز بعد ما أوافق", tool: "systemPower" },
-      { text: "افتح التاسك مانجر", tool: "systemPower" },
-      { text: "الرامات عاملة كام", tool: "systemPower" },
-      { text: "البطارية كام نسبة", tool: "systemPower" },
+      { text: "لوك الشاشة", tool: "system_admin" },
+      { text: "اقفل الشاشة دلوقتي", tool: "system_admin" },
+      { text: "أدخل الجهاز وضع السكون", tool: "system_admin" },
+      { text: "متأكد أعمل ريستارت؟", tool: "system_admin" },
+      { text: "أطفي الجهاز بعد ما أوافق", tool: "system_admin" },
+      { text: "الرامات عاملة كام", tool: "system_admin" },
+      { text: "مساحة الهارد والقرص C", tool: "system_admin" },
+      { text: "استهلاك المعالج كام", tool: "system_admin" },
+      { text: "افحص الشبكة والإنترنت", tool: "system_admin" },
+      { text: "اتشيك على 11.25", tool: "system_admin" },
+      { text: "شوف كل الاجهزه", tool: "system_admin" },
+      { text: "فحص الشبكه", tool: "system_admin" },
+      { text: "بنج على السيرفر", tool: "system_admin" },
+      { text: "حاله الاجهزه والايبيهات", tool: "system_admin" },
     ],
   },
   media_control: {
     description:
-      "Media playback and volume control: volume up/down, set exact %, mute/unmute, play/pause, fullscreen toggle, next/prev track.",
+      "Media, audio, brightness, and display control: volume up/down/set/mute/output, playback, brightness %, and display modes (internal, external, clone, extend, screen_off, night_light).",
     tools: ["mediaControl"],
     keywords: [
-      "الصوت", "رفع الصوت", "خفض الصوت", "نصيحة", "النسبة", "كتم", "إيقاف الكتم",
-      "تشغيل", "إيقاف مؤقت", "ملء الشاشة", "تكبير الشاشة", "التالي", "السابق",
-      "اللي بعده", "اللي قبله",
+      "الصوت", "رفع الصوت", "خفض الصوت", "كتم", "إيقاف الكتم", "السماعة", "الهيدفون", "السبيكر",
+      "تشغيل", "إيقاف مؤقت", "ملء الشاشة", "تكبير الشاشة", "التالي", "السابق", "اللي بعده", "اللي قبله",
+      "الإضاءة", "السطوع", "نور الشاشة", "الشاشة التانية", "extend", "clone", "زي بعض", "الوضع الليلي",
     ],
     examples: [
       { text: "ارفع الصوت شوية", tool: "mediaControl" },
       { text: "خلي الصوت 50%", tool: "mediaControl" },
       { text: "اكتم الصوت", tool: "mediaControl" },
+      { text: "شغل السماعة", tool: "mediaControl" },
+      { text: "افصل السماعة", tool: "mediaControl" },
       { text: "وقف التشغيل", tool: "mediaControl" },
       { text: "أشغل الفيديو", tool: "mediaControl" },
-      { text: "أكبر الشاشة", tool: "mediaControl" },
-      { text: "الشغل اللي بعده", tool: "mediaControl" },
+      { text: "اللي بعده", tool: "mediaControl" },
+      { text: "خلي الإضاءة 60%", tool: "mediaControl" },
+      { text: "شغل الشاشة التانية", tool: "mediaControl" },
+      { text: "خلي الشاشتين extend", tool: "mediaControl" },
+      { text: "شغل الشاشتين زي بعض", tool: "mediaControl" },
     ],
   },
   app_launcher: {
@@ -73,6 +84,19 @@ export const TOOL_BOXES = {
       { text: "شغل لي فيديو طبخ على يوتيوب", tool: "appLauncher" },
       { text: "افتح رابط جوجل", tool: "appLauncher" },
       { text: "افتح المبيعات", tool: "appLauncher" },
+    ],
+  },
+  unsupported: {
+    description:
+      "General questions, stock prices, sports matches, news, weather, or unsupported requests outside Windows/media/app control.",
+    tools: ["reportUnsupportedTask"],
+    keywords: ["سعر سهم", "البورصة", "مين هيلعب", "أخبار", "الطقس"],
+    examples: [
+      { text: "سعر سهم", tool: "reportUnsupportedTask" },
+      { text: "سعر سهم أبل كام", tool: "reportUnsupportedTask" },
+      { text: "مين هيلعب", tool: "reportUnsupportedTask" },
+      { text: "مين هيلعب النهاردة", tool: "reportUnsupportedTask" },
+      { text: "أخبار الطقس إيه", tool: "reportUnsupportedTask" },
     ],
   },
   // Reserved placeholders for future expansion (no tools registered yet)
@@ -143,7 +167,11 @@ export function isCompositeCommand(query) {
 export function hasExplicitPowerTarget(query) {
   const norm = normalizeArabicText(query);
   if (!norm) return false;
-  return /(?:جهاز|كمبيوتر|حاسوب|لابتوب|لاب\s*توب|ويندوز|سيستم|نظام|شاشه|لوك|سكون|سليب|ريستارت|رستر|اعاده\s+تشغيل|ايقاف\s+تشغيل|الغي\s+(?:القفل|ايقاف|الاغلاق)|طاقه|\b(?:shutdown|restart|reboot|sleep|hibernate|lock|pc|computer|laptop|windows)\b)/i.test(
+  const isDisplayMedia = /(?:التانيه|الاولانيه|زي\s*بعض|extend|clone|internal|external|نور\s*الشاشه|اضاءه|سطوع)/i.test(norm);
+  if (isDisplayMedia) return false;
+  const hasLockScreen = /(?:لوك\s*الشاشه|اقفل\s*الشاشه|قفل\s*الشاشه|\block\b)/i.test(norm);
+  if (hasLockScreen) return true;
+  return /(?:جهاز|اجهزه|كمبيوتر|حاسوب|لابتوب|لاب\s*توب|ويندوز|سيستم|نظام|لوك|سكون|سليب|ريستارت|رستر|اعاده\s+تشغيل|ايقاف\s+تشغيل|الغي\s+(?:القفل|ايقاف|الاغلاق)|طاقه|سله\s*(?:المهملات)?|ريسايكل|تاسك\s*مانجر|مدير\s*المهام|رام|رامات|معالج|بروسيسور|بطاريه|مساحه|بارت[يى]?شن|قرص|هارد|شبكه|انترنت|نت|بنج|ايبيهات|اتشيك|شيك|سيرفر|بورت|\d{1,3}\.\d{1,3}|اجباري|بالعافيه|\b(?:shutdown|restart|reboot|sleep|hibernate|lock|pc|computer|laptop|windows|ram|cpu|battery|disk|ping|taskmgr|recycle)\b)/i.test(
     norm
   );
 }
@@ -375,11 +403,11 @@ export async function routeSemantic(query, availableTools = null, topK = null, r
   const normQuery = normalizeArabicText(cleanQuery);
   const ZERO_TOKEN_POWER_RE = /^(?:لوك|lock|اقفل\s*(?:الشاشة)?|قفل\s*(?:الشاشة)?)\s*$/i;
   if (ZERO_TOKEN_POWER_RE.test(normQuery)) {
-    const lockTool = availableTools?.systemPower || (await (import('./tools/systemPowerTool.js'))).systemPower;
+    const lockTool = availableTools?.system_admin || availableTools?.systemPower || (await (import('./tools/systemPowerTool.js'))).system_admin;
     return {
-      topBoxes: [{ box: "system_power", score: 1.0, tools: ["systemPower"] }],
-      topToolNames: ["systemPower"],
-      tools: { systemPower: lockTool },
+      topBoxes: [{ box: "system_power", score: 1.0, tools: ["system_admin"] }],
+      topToolNames: ["system_admin"],
+      tools: { system_admin: lockTool },
       primaryDomain: "system_power",
       isComposite: false,
       complexity: "simple",
@@ -395,7 +423,7 @@ export async function routeSemantic(query, availableTools = null, topK = null, r
   if (PRONOUN_SHORT_CMD_RE.test(normShort)) {
     const prevText = normalizeArabicText(extractLastHistoryText(recentHistory));
     if (prevText && AUDIO_CONTEXT_RE.test(prevText)) {
-      const targetTools = ["mediaControl", "systemPower", "appLauncher"].filter(
+      const targetTools = ["mediaControl", "system_admin", "appLauncher"].filter(
         (t) => !availableTools || Object.prototype.hasOwnProperty.call(availableTools, t)
       );
       return {
@@ -447,6 +475,7 @@ export async function routeSemantic(query, availableTools = null, topK = null, r
     }
 
     const allowPowerBox = hasExplicitPowerTarget(cleanQuery);
+    const hasIpTarget = /\b\d{1,3}\.\d{1,3}(?:\.\d{1,3}\.\d{1,3})?(?::\d+)?\b/.test(cleanQuery);
     const hasVisionKw = /(?:شاشه|شايف|قدامك|بص|اقرا|مكبر|زوم)/i.test(
       normalizeArabicText(cleanQuery)
     );
@@ -456,15 +485,41 @@ export async function routeSemantic(query, availableTools = null, topK = null, r
         const sortedTools = [...box.tools].sort(
           (a, b) => (toolBestScore[b] || 0) - (toolBestScore[a] || 0)
         );
+        let rawScore = boxBestScore[boxId] || 0;
+        if (boxId === "system_power" && hasIpTarget) {
+          rawScore = Math.max(rawScore, 0.92);
+        }
         return {
           box: boxId,
-          score: Math.round((boxBestScore[boxId] || 0) * 10000) / 10000,
+          score: Math.round(rawScore * 10000) / 10000,
           tools: sortedTools,
         };
       })
       .sort((a, b) => b.score - a.score);
 
     const topBoxes = rankedBoxes.slice(0, effectiveTopK);
+    const spScore = rankedBoxes.find((b) => b.box === "system_power")?.score;
+    const mcScore = rankedBoxes.find((b) => b.box === "media_control")?.score;
+    const topTwoArePowerAndMedia =
+      (topBoxes[0]?.box === "system_power" && topBoxes[1]?.box === "media_control") ||
+      (topBoxes[0]?.box === "media_control" && topBoxes[1]?.box === "system_power");
+    if (
+      topTwoArePowerAndMedia &&
+      spScore !== undefined &&
+      mcScore !== undefined &&
+      Math.abs(spScore - mcScore) < 0.08
+    ) {
+      return {
+        topBoxes,
+        topToolNames: [],
+        tools: {},
+        primaryDomain: "ambiguous",
+        ambiguous: true,
+        clarificationPrompt:
+          "قصدك إطفاء/تغيير وضع شاشة العرض (mediaControl) ولا قفل/إيقاف تشغيل الويندوز (system_admin)؟",
+        fromCache: true,
+      };
+    }
     const allowed = availableTools ? new Set(Object.keys(availableTools)) : null;
 
     // Weight each tool by its own best example similarity + its parent box's score

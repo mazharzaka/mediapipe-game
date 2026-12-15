@@ -300,13 +300,13 @@ const NOISE_STOP_PARTICLES = new Set([
 ]);
 
 const VALID_COMMAND_VERB_REGEX =
-  /(?:^|\s)[وفب]?(?:افتح|شغل|ابدا|خش|ادخل|روح|وديني|هات|جيب|حمل|نزل|سطب|اقفل|قفل|اغلق|اطفي|طفي|وقف|ستوب|بوز|كمل|اقتل|انهي|موت|الغي|امسح|احذف|حذف|شيل|فرغ|خلصت|خلصنا|خلاص|كفايه|علي|زود|ارفع|وطي|قلل|اكتم|ميوت|فك|التالي|السابق|قدم|رجع|انزل|اطلع|طلع|سكرول|كبر|صغر|زوم|اظهر|اخفي|اعمل|انشئ|كريت|عدل|غير|حدث|خلي|حط|اكتب|سجل|ضف|ضيف|احفظ|سيب|اقرا|بص|شوف|افحص|راجع|دور|ابحث|بحث|سرش|لخص|ترجم|اشرح|احسب|وريني|اعرض|فرجني|قول|كلم|ساعد|نفذ|جرب|رتب|نظم|انسخ|الصق|ارسل|ابعت|رستر|لوك|سليب)(?:ه|ها|هم|لي|لنا|ني|ك)?(?=\s|$)|(?:^|\s)(?:open|run|launch|start|play|pause|resume|stop|close|quit|exit|kill|delete|remove|cancel|mute|unmute|next|prev|previous|scroll|zoom|minimize|maximize|create|make|edit|update|write|read|summarize|search|find|check|show|list|tell|execute|lock|sleep|restart|shutdown|click)(?=\s|$)/i;
+  /(?:^|\s)[وفب]?(?:افتح|شغل|ابدا|خش|ادخل|روح|وديني|هات|جيب|حمل|نزل|سطب|اقفل|قفل|اغلق|اطفي|طفي|وقف|ستوب|بوز|كمل|اقتل|انهي|موت|الغي|امسح|احذف|حذف|شيل|فرغ|تفرغ|فضي|تفضي|نظف|تنظف|خلصت|خلصنا|خلاص|كفايه|علي|زود|ارفع|وطي|قلل|اكتم|ميوت|فك|التالي|السابق|قدم|رجع|انزل|اطلع|طلع|سكرول|كبر|صغر|زوم|اظهر|اخفي|اعمل|انشئ|كريت|عدل|غير|حدث|خلي|حط|اكتب|سجل|ضف|ضيف|احفظ|سيب|اقرا|بص|شوف|افحص|اتشيك|شيك|اختبر|راجع|دور|ابحث|بحث|سرش|لخص|ترجم|اشرح|احسب|وريني|اعرض|فرجني|قول|كلم|ساعد|نفذ|جرب|رتب|نظم|انسخ|الصق|ارسل|ابعت|رستر|لوك|سليب|اجباري)(?:ه|ها|هم|لي|لنا|ني|ك)?(?=\s|$)|(?:^|\s)(?:open|run|launch|start|play|pause|resume|stop|close|quit|exit|kill|delete|remove|cancel|mute|unmute|next|prev|previous|scroll|zoom|minimize|maximize|create|make|edit|update|write|read|summarize|search|find|check|show|list|tell|execute|lock|sleep|restart|shutdown|click|ping|empty|clear)(?=\s|$)/i;
 
 const VALID_INTERROGATIVE_REGEX =
   /(?:^|\s)(?:ايه|كام|كم|فين|امتي|امتا|ازاي|ليه|مين|هل|ماذا|متي|اين|كيف|بكام|سعر|نتيجه|اخبار|طقس|حاله|شايف|شغال|موجود|ولا\s+لا|what|how|where|when|who|why|which)(?=\s|$)/i;
 
 const VALID_SYSTEM_TARGET_REGEX =
-  /(?:^|\s)(?:ال)?(?:صوت|فيديو|يوتيوب|جوجل|فيسبوك|فيس|واتساب|واتس|تيليجرام|تلجرام|لينكد|انستجرام|تويتر|جيت\s*هاب|نتفليكس|شات\s*جي\s*بي\s*تي|متصفح|كروم|ايدج|فايرفوكس|تاب|تبويب|صفحه|موقع|لينك|رابط|شاشه|جهاز|كمبيوتر|حاسوب|لابتوب|ويندوز|سيستم|نظام|رام|رامات|معالج|بروسيسور|بروسيس|عمليه|تيرمنال|تيرمينال|ترمنال|بورت|كود|فيجوال|انتيجرافيتي|انتي\s*جرافيتي|انتي\s*جرافتي|حاسبه|نوتباد|نوت\s*باد|تاسك|مانجر|اعدادات|ملف|ملفات|فولدر|مجلد|شيت|اكسيل|خليه|ديسكتوب|مكتب|مستندات|دوكيومنتس|تنزيلات|داونلودز|صور|مكبر|عدسه|يمين|شمال|يسار|فوق|تحت|قدامك|قدامي|اول|تاني|ثاني|تالت|ثالث|بعده|قبله|ساعه|وقت|نوافذ|ماتش|ملخص|اغنيه|موسيقي|قران|سوره|فيلم|مسلسل|حلقه|حلقات|كورس|لعبه|توكنز|توكن|تقرير|تقارير|فاتوره|فواتير|ميزانيه|مرتبات|مصروفات|كرفان|بوك|تيست|ريستارت)(?=\s|$)|(?:\.(?:xlsx|xls|csv|pdf|txt|docx|doc|pptx|json|exe|md)\b)|(?:^|\s)(?:youtube|google|facebook|whatsapp|telegram|linkedin|github|chatgpt|chrome|browser|tab|screen|window|desktop|documents|downloads|pictures|settings|excel|vscode|antigravity|terminal|cmd|powershell|calculator|calc|notepad|taskmgr|port|cpu|ram|erp)(?=\s|$)/i;
+  /(?:^|\s)(?:ال)?(?:صوت|سماعه|سماعات|سبيكر|هيدفون|فيديو|يوتيوب|جوجل|فيسبوك|فيس|واتساب|واتس|تيليجرام|تلجرام|لينكد|انستجرام|تويتر|جيت\s*هاب|نتفليكس|شات\s*جي\s*بي\s*تي|متصفح|كروم|ايدج|فايرفوكس|تاب|تبويب|صفحه|موقع|لينك|رابط|شاشه|جهاز|كمبيوتر|حاسوب|لابتوب|ويندوز|سيستم|نظام|رام|رامات|معالج|بروسيسور|بروسيس|بطاريه|مساحه|بارتشن|بارتيشن|قرص|هارد|سله|مهملات|ريسايكل|شبكه|انترنت|نت|بنج|فلاش|ايبيهات|عمليه|تيرمنال|تيرمينال|ترمنال|بورت|كود|فيجوال|انتيجرافيتي|انتي\s*جرافيتي|انتي\s*جرافتي|حاسبه|نوتباد|نوت\s*باد|تاسك|مانجر|اعدادات|ملف|ملفات|فولدر|مجلد|شيت|اكسيل|خليه|ديسكتوب|مكتب|مستندات|دوكيومنتس|تنزيلات|داونلودز|صور|مكبر|عدسه|يمين|شمال|يسار|فوق|تحت|قدامك|قدامي|اول|تاني|ثاني|تالت|ثالث|بعده|قبله|ساعه|وقت|نوافذ|ماتش|ملخص|اغنيه|موسيقي|قران|سوره|فيلم|مسلسل|حلقه|حلقات|كورس|لعبه|توكنز|توكن|تقرير|تقارير|فاتوره|فواتير|ميزانيه|مرتبات|مصروفات|كرفان|بوك|تيست|ريستارت)(?=\s|$)|(?:\.(?:xlsx|xls|csv|pdf|txt|docx|doc|pptx|json|exe|md)\b)|(?:^|\s)(?:youtube|google|facebook|whatsapp|telegram|linkedin|github|chatgpt|chrome|browser|tab|screen|window|desktop|documents|downloads|pictures|settings|excel|vscode|antigravity|terminal|cmd|powershell|calculator|calc|notepad|taskmgr|port|cpu|ram|disk|battery|ping|recycle|erp)(?=\s|$)/i;
 
 /**
  * Detects garbled, truncated, or meaningless microphone noise transcripts
@@ -360,6 +360,219 @@ export function isUnclearOrNoisySpeech(normalizedLower) {
 }
 
 /**
+ * Normalizes Arabic/English text for deterministic fast-path matching:
+ * strips parenthetical hints like "(Lock)" or "(Recycle Bin)", removes diacritics,
+ * unifies ة -> ه and أ/إ/آ -> ا, and collapses whitespace.
+ */
+export function normalizeFastPathText(rawText) {
+  if (!rawText || typeof rawText !== "string") return "";
+  const withoutParens = rawText.replace(/\([^)]*\)/g, " ").trim();
+  const base = withoutParens ? withoutParens : rawText.replace(/[()]/g, " ");
+  return base
+    .replace(/[\u064B-\u065F\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/[ة]/g, "ه")
+    .replace(/[؟?!,،؛"'\[\]{}]+/g, " ")
+    .replace(/(?<!\d):|:(?!\d)/g, " ")
+    .replace(/(?:^|\s)\.+|\.(?=\s|$)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Matches direct system_admin commands in zero tokens.
+ */
+function matchSystemAdminFastPath(lower) {
+  if (!lower) return null;
+
+  // 1. Lock Screen (immediate)
+  if (["اقفل الشاشه", "قفل الشاشه", "اعمل لوك", "لوك", "لوك الشاشه", "lock", "lock screen"].includes(lower)) {
+    return {
+      type: "system_admin",
+      tool: "system_admin",
+      action: "lock",
+      args: { action: "power_control", mode: "lock" },
+      requiresConfirmation: false,
+      tokensUsed: 0,
+      reply: "تمام، حالا هقفل لك الشاشة.",
+    };
+  }
+
+  // 2. Sleep / Restart / Shutdown (direct HITL pendingAction without LLM)
+  const buildPowerPending = (mode, title, prompt) => ({
+    type: "system_admin",
+    tool: "system_admin",
+    action: mode,
+    args: { action: "power_control", mode },
+    requiresConfirmation: true,
+    pendingAction: {
+      id: `power_${mode}_${Date.now()}`,
+      toolName: "system_admin",
+      realAction: mode,
+      action: "power_control",
+      args: { action: "power_control", mode },
+      title,
+      reason: `طلب ${title}`,
+      confirmationPrompt: prompt,
+    },
+    tokensUsed: 0,
+    reply: prompt,
+  });
+
+  if (
+    [
+      "سليب",
+      "اعمل سليب",
+      "خلي الجهاز يعمل سليب",
+      "دخل الجهاز وضع السكون",
+      "وضع السكون",
+      "سكون",
+      "sleep",
+    ].includes(lower)
+  ) {
+    return buildPowerPending(
+      "sleep",
+      "تفعيل وضع السكون (Sleep)",
+      "متأكد إنك عايز تدخل الجهاز وضع السكون؟"
+    );
+  }
+
+  if (
+    [
+      "اعمل ريستارت",
+      "ريستارت",
+      "اعمل ريستارت للجهاز",
+      "اعمل ريستارت للكمبيوتر",
+      "ريستارت للجهاز",
+      "ريستارت للكمبيوتر",
+      "رستر الجهاز",
+      "رستر الكمبيوتر",
+      "اعاده تشغيل الجهاز",
+      "اعاده تشغيل الكمبيوتر",
+      "restart",
+    ].includes(lower)
+  ) {
+    return buildPowerPending(
+      "restart",
+      "إعادة تشغيل الكمبيوتر (Restart)",
+      "متأكد إنك عايز تعمل ريستارت للجهاز؟"
+    );
+  }
+
+  if (
+    [
+      "اقفل الجهاز",
+      "اقفل الكمبيوتر",
+      "اطفي الجهاز",
+      "اطفي الكمبيوتر",
+      "طفي الجهاز",
+      "طفي الكمبيوتر",
+      "ايقاف تشغيل الجهاز",
+      "ايقاف تشغيل الكمبيوتر",
+      "shutdown",
+    ].includes(lower)
+  ) {
+    return buildPowerPending(
+      "shutdown",
+      "إيقاف تشغيل الكمبيوتر (Shutdown)",
+      "متأكد إنك عايز تطفي الجهاز؟"
+    );
+  }
+
+  // 3. System Health (RAM / CPU / Disk)
+  if (
+    /^(?:ال?رامات?(?:\s+(?:عامله|فيها|واصله))?\s*كام|استهلاك\s+ال?رامات?|حاله\s+ال?رامات?|ram)$/i.test(
+      lower
+    )
+  ) {
+    return {
+      type: "system_admin",
+      tool: "system_admin",
+      action: "system_health",
+      args: { action: "system_health", metric: "ram" },
+      requiresConfirmation: false,
+      tokensUsed: 0,
+      reply: "جاري فحص استهلاك الرامات...",
+    };
+  }
+
+  if (/^(?:ال?معالج\s*كام|ال?بروسيسور\s*كام|استهلاك\s+ال?(?:معالج|بروسيسور)|cpu)$/i.test(lower)) {
+    return {
+      type: "system_admin",
+      tool: "system_admin",
+      action: "system_health",
+      args: { action: "system_health", metric: "cpu" },
+      requiresConfirmation: false,
+      tokensUsed: 0,
+      reply: "جاري فحص استهلاك المعالج...",
+    };
+  }
+
+  if (
+    /^(?:مساحه\s+(?:بارت[يى]?شن\s+)?(?:سي|دي|c|d)|مساحه\s+(?:ال?هارد|ال?قرص)(?:\s+(?:سي|دي|c|d))?|disk\s*space)$/i.test(
+      lower
+    )
+  ) {
+    return {
+      type: "system_admin",
+      tool: "system_admin",
+      action: "system_health",
+      args: { action: "system_health", metric: "disk" },
+      requiresConfirmation: false,
+      tokensUsed: 0,
+      reply: "جاري فحص مساحة الأقراص...",
+    };
+  }
+
+  // 6. Network Check (target IP/shorthand, all hosts, or internet check)
+  const netTargetMatch = lower.match(
+    /^(?:اتشيك|شيك|افحص|بنج|ping)\s+(?:على\s+|علي\s+)?(\d{1,3}(?:\.\d{1,3}){1,3}(?::\d+)?)$/i
+  );
+  if (netTargetMatch) {
+    return {
+      type: "system_admin",
+      tool: "system_admin",
+      action: "network_check",
+      args: { action: "network_check", target: netTargetMatch[1] },
+      requiresConfirmation: false,
+      tokensUsed: 0,
+      reply: `جاري فحص ${netTargetMatch[1]}...`,
+    };
+  }
+
+  if (
+    /^(?:شوف|افحص|اتشيك\s+على|اتشيك\s+علي|شيك\s+على|شيك\s+علي)\s+(?:كل\s+)?(?:الايبيهات|الاجهزه|الشبكه)$/i.test(
+      lower
+    )
+  ) {
+    return {
+      type: "system_admin",
+      tool: "system_admin",
+      action: "network_check",
+      args: { action: "network_check", target: "all" },
+      requiresConfirmation: false,
+      tokensUsed: 0,
+      reply: "جاري فحص كل أجهزة الشبكة...",
+    };
+  }
+
+  if (/^(?:اختبر|افحص|شوف|اتاكد\s+من)\s+(?:ال)?(?:نت|انترنت)(?:\s+شغال)?$/i.test(lower)) {
+    return {
+      type: "system_admin",
+      tool: "system_admin",
+      action: "network_check",
+      args: { action: "network_check" },
+      requiresConfirmation: false,
+      tokensUsed: 0,
+      reply: "جاري اختبار اتصال الإنترنت...",
+    };
+  }
+
+  return null;
+}
+
+/**
  * Zero-Token Local Fast Path Matcher:
  * Matches greetings, user_aliases, unclear/noisy mic transcripts, and deterministic single-intent
  * literal media/OS commands without consuming any Gemini or Groq API quota (< 10ms, 0 tokens).
@@ -371,14 +584,7 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
   if (!rawTrimmed) return null;
 
   // 0a. Zero-Token Greeting & Wake-Word-Only Filter
-  const rawNorm = rawTrimmed
-    .replace(/[\u064B-\u065F\u0640]/g, "")
-    .replace(/[أإآ]/g, "ا")
-    .replace(/[ة]/g, "ه")
-    .replace(/[؟?!.,،؛:"'()\[\]{}]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
+  const rawNorm = normalizeFastPathText(rawTrimmed);
 
   if (
     rawNorm &&
@@ -395,11 +601,7 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
   }
 
   // Strip optional ZAZA wake word first before diacritic/alef normalization
-  let cleaned = stripWakeWord(rawTrimmed)
-    .replace(/[\u064B-\u065F\u0640]/g, "")
-    .replace(/[أإآ]/g, "ا")
-    .replace(/[ة]/g, "ه")
-    .replace(/[؟?!.,،؛:"'()\[\]{}]+/g, " ")
+  let cleaned = normalizeFastPathText(stripWakeWord(rawTrimmed))
     .replace(
       /(?<=^|\s)(?:لي|لنا|لو\s*سمحت|بعد\s*اذنك|من\s*فضلك|ممكن|يا\s*ريس|يا\s*باشا|يا\s*هندسه|يا\s*كبير|يا\s*بطل|يا\s*برنس|يا\s*صاحبي|يا\s*ظاظا|حالا|دلوقتي)(?=\s|$)/gi,
       " "
@@ -461,67 +663,157 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
     };
   }
 
-  // 1. Volume Up
+  // 1. Volume Up / Down / Exact / Mute / Output
   if (["علي الصوت", "علي", "زود الصوت", "ارفع الصوت", "علي شويه", "علي الصوت شويه"].includes(lower)) {
     return {
-      type: "media",
-      action: "volume_up",
-      repeat: 7,
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "volume", mode: "up" },
       tokensUsed: 0,
       reply: pickReply(["علّيتلك الصوت يا ريس.", "تمام يا هندسة، رفعت الصوت.", "عيوني ليك، الصوت أعلى دلوقتي.", "حاضر يا باشا، زوّدتلك الصوت."]),
     };
   }
 
-  // 2. Volume Down
   if (["وطي الصوت", "وطي", "قلل الصوت", "نزل الصوت", "وطي شويه", "وطي الصوت شويه"].includes(lower)) {
     return {
-      type: "media",
-      action: "volume_down",
-      repeat: 7,
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "volume", mode: "down" },
       tokensUsed: 0,
       reply: pickReply(["وطّيتلك الصوت يا ريس.", "تمام يا هندسة، قللت الصوت.", "عيوني ليك، الصوت أهدى دلوقتي.", "حاضر يا باشا، نزّلتلك الصوت."]),
     };
   }
 
-  // 3. Mute / Unmute
-  if (["ميوت", "اعمل ميوت", "اكتم الصوت", "اكتم", "mute"].includes(lower)) {
+  const volSetMatch = lower.match(/^(?:خلي|ظبط|اضبط|حط)\s+الصوت\s+(?:على\s+|علي\s+)?(\d{1,3})\s*%?$/);
+  if (volSetMatch) {
+    const pct = Math.max(0, Math.min(100, Number(volSetMatch[1])));
     return {
-      type: "media",
-      action: "mute",
-      repeat: 1,
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "volume", mode: "set", percent: pct },
       tokensUsed: 0,
-      reply: pickReply(["كتمتلك الصوت يا ريس.", "تمام يا هندسة، عملت ميوت.", "عيوني ليك، الصوت مكتوم دلوقتي.", "حاضر يا باشا، قفلت الصوت."]),
+      reply: `جاري ضبط الصوت على ${pct}%...`,
     };
   }
 
-  // 4. Quick Media Keys via user32.dll (VK_MEDIA_PLAY_PAUSE 0xB3, NEXT 0xB0, PREV 0xB1)
+  if (["ميوت", "اعمل ميوت", "اكتم الصوت", "كتم الصوت", "اكتم", "mute"].includes(lower)) {
+    return {
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "volume", mode: "mute" },
+      tokensUsed: 0,
+      reply: pickReply(["كتمتلك الصوت يا ريس.", "تمام يا هندسة، عملت ميوت."]),
+    };
+  }
+
+  if (["شغل السماعه", "شغل الهيدفون", "حول على السماعه"].includes(lower)) {
+    return {
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "volume", mode: "output", device: "headphones" },
+      tokensUsed: 0,
+      reply: "جاري التحقق من السماعة...",
+    };
+  }
+
+  if (["افصل السماعه", "رجع الصوت على اللابتوب", "شغل السبيكر", "شغل سماعه اللابتوب"].includes(lower)) {
+    return {
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "volume", mode: "output", device: "speakers" },
+      tokensUsed: 0,
+      reply: "جاري تحويل الصوت على سماعات الجهاز...",
+    };
+  }
+
+  // 2. Brightness
+  const brightSetMatch = lower.match(/^(?:خلي|ظبط|اضبط)\s+(?:ال)?(?:اضاءه|سطوع|نور\s*الشاشه)\s+(?:على\s+|علي\s+)?(\d{1,3})\s*%?$/);
+  if (brightSetMatch) {
+    const pct = Math.max(0, Math.min(100, Number(brightSetMatch[1])));
+    return {
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "brightness", mode: "set", percent: pct },
+      tokensUsed: 0,
+      reply: `جاري ضبط الإضاءة على ${pct}%...`,
+    };
+  }
+
+  // 3. Display Modes
+  if (["شغل الشاشه التانيه", "الشاشه التانيه فقط", "external display"].includes(lower)) {
+    return {
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "display_mode", mode: "external" },
+      tokensUsed: 0,
+      reply: "جاري التحويل للشاشة الثانية...",
+    };
+  }
+  if (["خلي الشاشتين extend", "شغل الشاشتين extend", "توسيع الشاشه", "extend"].includes(lower)) {
+    return {
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "display_mode", mode: "extend" },
+      tokensUsed: 0,
+      reply: "جاري تفعيل وضع التوسيع (Extend)...",
+    };
+  }
+  if (["شغل الشاشتين زي بعض", "كرر الشاشه", "clone", "duplicate"].includes(lower)) {
+    return {
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "display_mode", mode: "clone" },
+      tokensUsed: 0,
+      reply: "جاري تفعيل وضع التكرار (Clone)...",
+    };
+  }
+  if (["الشاشه الرئيسيه فقط", "الشاشه الاولانيه فقط", "internal display"].includes(lower)) {
+    return {
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "display_mode", mode: "internal" },
+      tokensUsed: 0,
+      reply: "جاري التحويل للشاشة الرئيسية فقط...",
+    };
+  }
+
+  // Ambiguity Guard: "اطفي الشاشه"
+  if (["اطفي الشاشه", "طفي الشاشه"].includes(lower)) {
+    return {
+      type: "clarification",
+      ambiguous: true,
+      tokensUsed: 0,
+      reply: "قصدك إطفاء شاشة العرض فقط (Screen Off) ولا قفل/إيقاف تشغيل الويندوز؟",
+    };
+  }
+
+  // 4. Playback via mediaControl
   if (["وقف الفيديو", "ايقاف مؤقت", "وقف", "شغل الفيديو", "كمل الفيديو", "كمل", "بوز", "ستوب", "pause", "play", "resume"].includes(lower)) {
     return {
-      type: "media_key",
-      action: "play_pause",
-      vkCode: "0xB3",
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "playback", mode: "play_pause" },
       tokensUsed: 0,
-      reply: pickReply(["تمام يا ريس، ظبطتلك التشغيل.", "عيوني ليك، تم تنفيذ أمر الميديا.", "حاضر يا باشا، نفذتلك الأمر.", "أيوه يا هندسة، تمام دلوقتي."]),
+      reply: pickReply(["تمام يا ريس، ظبطتلك التشغيل.", "عيوني ليك، تم تنفيذ أمر الميديا."]),
     };
   }
 
-  // 5. Next / Previous video via media keys
   if (["التالي", "الفيديو اللي بعده", "اللي بعده", "next"].includes(lower)) {
     return {
-      type: "media_key",
-      action: "next",
-      vkCode: "0xB0",
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "playback", mode: "next" },
       tokensUsed: 0,
-      reply: pickReply(["جبتلك الفيديو اللي بعده يا ريس.", "تمام يا هندسة، نقلت على التالي.", "عيوني ليك، الفيديو اللي بعده شغال.", "حاضر يا باشا، رحنا للي بعده."]),
+      reply: pickReply(["جبتلك الفيديو اللي بعده يا ريس.", "تمام يا هندسة، نقلت على التالي."]),
     };
   }
   if (["السابق", "الفيديو اللي قبله", "اللي قبله", "previous", "prev"].includes(lower)) {
     return {
-      type: "media_key",
-      action: "previous",
-      vkCode: "0xB1",
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "playback", mode: "previous" },
       tokensUsed: 0,
-      reply: pickReply(["رجعتلك للفيديو اللي قبله يا ريس.", "تمام يا هندسة، رجعنا للسابق.", "عيوني ليك، الفيديو اللي قبله شغال.", "حاضر يا باشا، رجعتلك لورا."]),
+      reply: pickReply(["رجعتلك للفيديو اللي قبله يا ريس.", "تمام يا هندسة، رجعنا للسابق."]),
     };
   }
 
@@ -571,57 +863,10 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
     };
   }
 
-  // 7. Power Commands: Lock Screen & Explicit-Target-Only Shutdown / Restart
-  // Never match bare "اقفل" or pronouns ("اقفله", "اقفلها") as computer power commands.
-  if (["اقفل الشاشه", "اعمل لوك", "لوك", "lock", "lock screen"].includes(lower)) {
-    return {
-      type: "power",
-      action: "lock",
-      tokensUsed: 0,
-      reply: "قفلتلك الشاشة يا باشا.",
-    };
-  }
-  if (
-    [
-      "اقفل الجهاز",
-      "اقفل الكمبيوتر",
-      "اطفي الجهاز",
-      "اطفي الكمبيوتر",
-      "طفي الجهاز",
-      "طفي الكمبيوتر",
-      "ايقاف تشغيل الجهاز",
-      "ايقاف تشغيل الكمبيوتر",
-      "shutdown",
-    ].includes(lower)
-  ) {
-    return {
-      type: "power",
-      action: "shutdown",
-      requiresConfirmation: true,
-      tokensUsed: 0,
-      reply: "أمر إيقاف تشغيل الكمبيوتر يتطلب تأكيدك الصريح أولاً.",
-    };
-  }
-  if (
-    [
-      "اعمل ريستارت للجهاز",
-      "اعمل ريستارت للكمبيوتر",
-      "ريستارت للجهاز",
-      "ريستارت للكمبيوتر",
-      "رستر الجهاز",
-      "رستر الكمبيوتر",
-      "اعاده تشغيل الجهاز",
-      "اعاده تشغيل الكمبيوتر",
-      "restart",
-    ].includes(lower)
-  ) {
-    return {
-      type: "power",
-      action: "restart",
-      requiresConfirmation: true,
-      tokensUsed: 0,
-      reply: "أمر إعادة تشغيل الكمبيوتر يتطلب تأكيدك الصريح أولاً.",
-    };
+  // 7. Unified system_admin Fast-Path (power_control, system_health, network_check)
+  const systemAdminMatch = matchSystemAdminFastPath(lower);
+  if (systemAdminMatch) {
+    return systemAdminMatch;
   }
 
   // 8. Simple Browser Tab Commands (requires browser foreground check in socketHandler)
@@ -741,23 +986,6 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
           `عيوني ليك، فتحتلك ${shellOpenMap[target].label} حالاً.`,
           `حاضر يا باشا، ${shellOpenMap[target].label} مفتوحة.`,
         ]),
-      };
-    }
-
-    const execMap = {
-      "تاسك مانجر": { executable: "taskmgr.exe", appName: "Task Manager", label: "مدير المهام" },
-      "التاسك مانجر": { executable: "taskmgr.exe", appName: "Task Manager", label: "مدير المهام" },
-      "مدير المهام": { executable: "taskmgr.exe", appName: "Task Manager", label: "مدير المهام" },
-      "task manager": { executable: "taskmgr.exe", appName: "Task Manager", label: "Task Manager" },
-      "taskmgr": { executable: "taskmgr.exe", appName: "Task Manager", label: "Task Manager" },
-    };
-    if (execMap[target]) {
-      return {
-        type: "executable",
-        executable: execMap[target].executable,
-        appName: execMap[target].appName,
-        tokensUsed: 0,
-        reply: `فتحتلك ${execMap[target].label} يا باشا.`,
       };
     }
 

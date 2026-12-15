@@ -1,7 +1,7 @@
 import { tool } from 'ai';
 import { z } from 'zod';
 import { buildToolResult } from './utils/windowsShell.js';
-import { systemPower } from './tools/systemPowerTool.js';
+import { system_admin, systemPower } from './tools/systemPowerTool.js';
 import { mediaControl } from './tools/mediaControlTool.js';
 import { appLauncher } from './tools/appLauncherTool.js';
 
@@ -24,10 +24,10 @@ export const reportUnsupportedTask = tool({
 });
 
 export const aiTools = {
-  systemPower,
+  system_admin,
   mediaControl,
   appLauncher,
   reportUnsupportedTask,
 };
 
-export { systemPower, mediaControl, appLauncher, reportUnsupportedTask };
+export { system_admin, systemPower, mediaControl, appLauncher };

@@ -108,6 +108,7 @@ export default function AiAgentTab() {
   const isUserStoppedRef = useRef(true);
   const isSilenceCompletedRef = useRef(false);
   const sendMessageRef = useRef(null);
+  const lastSentCommandRef = useRef({ text: "", at: 0 });
   const wakeLockRef = useRef(null);
   const audioCtxRef = useRef(null);
   const isSpeakingRef = useRef(false);
@@ -1424,6 +1425,15 @@ const speakEgyptian = useCallback(
 
     const prompt = normalizeArabicSpeech(strippedPrompt || rawPrompt);
     if (!prompt || isStreaming) return;
+
+    const now = Date.now();
+    if (
+      lastSentCommandRef.current.text === prompt &&
+      now - lastSentCommandRef.current.at < 3000
+    ) {
+      return;
+    }
+    lastSentCommandRef.current = { text: prompt, at: now };
 
     if (!socket.connected) {
       setSpeechError(

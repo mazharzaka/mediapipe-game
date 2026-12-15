@@ -1,108 +1,233 @@
 import { tool } from 'ai';
 import { z } from 'zod';
-import { exec } from 'child_process';
+import { exec as nodeExec } from 'child_process';
+import fs from 'fs';
+import net from 'net';
 import os from 'os';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { buildToolResult } from '../utils/windowsShell.js';
 
-export const systemPower = tool({
-  description:
-    'أوامر طاقة ونظام ويندوز: قفل الشاشة، سكون، إعادة تشغيل، إيقاف تشغيل، فتح مدير المهام، وتقرير مباشر عن الرام والمعالج والبطارية.',
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const NETWORK_HOSTS_PATH = path.resolve(__dirname, '../../config/networkHosts.json');
+
+let execImpl = nodeExec;
+export function setExecForTests(fn) {
+  execImpl = typeof fn === 'function' ? fn : nodeExec;
+}
+export function resetExecForTests() {
+  execImpl = nodeExec;
+}
+
+function runExec(cmd, opts = { shell: 'cmd.exe' }) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (err, stdout = '', stderr = '') => {
+      if (settled) return;
+      settled = true;
+      resolve({ err, stdout: stdout || '', stderr: stderr || '' });
+    };
+    try {
+      const child = execImpl(cmd, opts, (err, stdout, stderr) => {
+        finish(err, stdout, stderr);
+      });
+      if (child && typeof child.on === 'function') {
+        child.on('error', (err) => finish(err));
+      }
+    } catch (err) {
+      finish(err);
+    }
+  });
+}
+
+function loadNetworkConfig() {
+  try {
+    if (fs.existsSync(NETWORK_HOSTS_PATH)) {
+      return JSON.parse(fs.readFileSync(NETWORK_HOSTS_PATH, 'utf8'));
+    }
+  } catch {}
+  return { defaultPrefix: '150.200.', gates: [], restaurants: [], servers: [], other: [] };
+}
+
+export function expandHostTarget(raw, defaultPrefix = '150.200.') {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return { host: '', port: null };
+  const [hostPart, portPart] = trimmed.split(':');
+  const port = portPart && /^\d+$/.test(portPart) ? Number(portPart) : null;
+  const fullHost = /^\d{1,3}\.\d{1,3}$/.test(hostPart) ? `${defaultPrefix}${hostPart}` : hostPart;
+  return { host: fullHost, port };
+}
+
+function checkTcpPort(host, port, timeoutMs = 800) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const socket = new net.Socket();
+    let settled = false;
+    const finish = (open) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve({ open, latencyMs: Date.now() - start });
+    };
+    socket.setTimeout(timeoutMs);
+    socket.once('connect', () => finish(true));
+    socket.once('timeout', () => finish(false));
+    socket.once('error', () => finish(false));
+    socket.connect(port, host);
+  });
+}
+
+async function pingHost(host) {
+  const start = Date.now();
+  const { err, stdout } = await runExec(`ping -n 1 -w 800 ${host}`, { shell: 'cmd.exe', timeout: 2000 });
+  const online = !err && /TTL=/i.test(stdout);
+  const timeMatch = stdout.match(/time[=<](\d+)\s*ms/i);
+  const latencyMs = timeMatch ? Number(timeMatch[1]) : Date.now() - start;
+  return { online, latencyMs };
+}
+
+function getLocalIpv4() {
+  const nets = os.networkInterfaces();
+  for (const list of Object.values(nets)) {
+    for (const iface of list || []) {
+      if (iface.family === 'IPv4' && !iface.internal) return iface.address;
+    }
+  }
+  return '127.0.0.1';
+}
+
+export const system_admin = tool({
+  description: 'أداة إدارة النظام: التحكم في الطاقة، فحص صحة الجهاز، وفحص الشبكة.',
   inputSchema: z.object({
-    action: z.enum(['lock', 'sleep', 'restart', 'shutdown', 'open_task_manager', 'system_stats']),
-    confirmed: z.boolean().optional().describe('تأكيد المستخدم لإجراء حساس'),
+    action: z.enum(['power_control', 'system_health', 'network_check']),
+    mode: z.enum(['lock', 'sleep', 'restart', 'shutdown']).optional().describe('وضع power_control (إلزامي)'),
+    metric: z.enum(['ram', 'disk', 'cpu', 'all']).optional().describe('مقياس system_health (إلزامي)'),
+    target: z.string().optional().describe('IP أو اختصار مثل 11.25 أو host:port أو all'),
+    category: z.enum(['gates', 'restaurants', 'servers', 'all']).optional().describe('قسم الشبكة للفحص'),
   }),
-  execute: async ({ action, confirmed }, { serverConfirmed = false } = {}) => {
-    const isConfirmed = confirmed === true || serverConfirmed === true;
+  execute: async ({ action, mode, metric, target, category }, { serverConfirmed = false } = {}) => {
+    if (action === 'power_control') {
+      if (!mode) {
+        return {
+          success: false,
+          verified: false,
+          state: 'failed',
+          action: 'power_control',
+          error: 'MISSING_PARAM',
+          message: 'يجب تحديد mode عند استدعاء power_control.',
+        };
+      }
 
-    if (action === 'lock') {
-      return new Promise((resolve) => {
-        exec('rundll32.exe user32.dll,LockWorkStation', { shell: 'cmd.exe' }, (err) => {
-          if (err) {
-            resolve(buildToolResult({ success: false, verified: false, state: 'failed', action: 'lock', message: 'فشل قفل الشاشة يا ريس.', error: { code: 'POWER_LOCK_FAILED', reason: err.message, recoveryHint: 'حاول مرة أخرى.' } }));
-          } else {
-            resolve(buildToolResult({ success: true, verified: true, state: 'completed', action: 'lock', message: 'تمام، حالا هقفل لك الشاشة.' }));
-          }
-        });
-      });
-    }
-
-    if (action === 'sleep') {
-      if (!isConfirmed) {
+      if (mode === 'lock') {
+        const { err } = await runExec('rundll32.exe user32.dll,LockWorkStation');
+        if (err) {
+          return buildToolResult({
+            success: false,
+            verified: false,
+            state: 'failed',
+            action: 'power_control',
+            mode,
+            message: 'فشل قفل الشاشة يا ريس.',
+            error: { code: 'POWER_LOCK_FAILED', reason: err.message },
+          });
+        }
         return buildToolResult({
-          success: false, verified: false, state: 'awaiting_confirmation', status: 'awaiting_confirmation',
-          requiresConfirmation: true, action: 'sleep',
-          pendingAction: { id: `power_sleep_${Date.now()}`, toolName: 'systemPower', realAction: 'sleep', action: 'sleep', args: { action: 'sleep' }, title: 'تفعيل وضع السكون (Sleep)', reason: 'طلب إدخال الجهاز في وضع السكون', confirmationPrompt: 'متأكد إنك عايز تدخل الجهاز وضع السكون؟' },
-          error: { code: 'CONFIRMATION_REQUIRED', reason: 'أمر السكون يتطلب موافقة صريحة.', recoveryHint: 'اضغط موافق أو قل: موافق / أيوة / أكد.' },
-          message: 'متأكد إنك عايز تدخل الجهاز وضع السكون؟',
+          success: true,
+          verified: true,
+          state: 'completed',
+          action: 'power_control',
+          mode,
+          message: 'تمام، حالا هقفل لك الشاشة.',
         });
       }
-      return new Promise((resolve) => {
-        exec('rundll32.exe powrprof.dll,SetSuspendState 0,1,0', { shell: 'cmd.exe' }, (err) => {
-          if (err) {
-            resolve(buildToolResult({ success: false, verified: false, state: 'failed', action: 'sleep', message: 'فشل تفعيل وضع السكون.', error: { code: 'POWER_SLEEP_FAILED', reason: err.message, recoveryHint: 'تحقق من إعدادات الطاقة.' } }));
-          } else {
-            resolve(buildToolResult({ success: true, verified: true, state: 'completed', action: 'sleep', message: 'تم إدخال الجهاز في وضع السكون.' }));
-          }
-        });
-      });
-    }
 
-    if (action === 'restart') {
-      if (!isConfirmed) {
+      const meta = {
+        sleep: {
+          cmd: 'rundll32.exe powrprof.dll,SetSuspendState 0,1,0',
+          title: 'تفعيل وضع السكون (Sleep)',
+          prompt: 'متأكد إنك عايز تدخل الجهاز وضع السكون؟',
+          done: 'تم إدخال الجهاز في وضع السكون.',
+        },
+        restart: {
+          cmd: 'shutdown /r /t 0',
+          title: 'إعادة تشغيل الكمبيوتر (Restart)',
+          prompt: 'متأكد إنك عايز تعمل ريستارت للجهاز؟',
+          done: 'جاري إعادة تشغيل الجهاز.',
+        },
+        shutdown: {
+          cmd: 'shutdown /s /t 0',
+          title: 'إيقاف تشغيل الكمبيوتر (Shutdown)',
+          prompt: 'متأكد إنك عايز تطفي الجهاز؟',
+          done: 'جاري إيقاف تشغيل الجهاز.',
+        },
+      }[mode];
+
+      if (serverConfirmed !== true) {
         return buildToolResult({
-          success: false, verified: false, state: 'awaiting_confirmation', status: 'awaiting_confirmation',
-          requiresConfirmation: true, action: 'restart',
-          pendingAction: { id: `power_restart_${Date.now()}`, toolName: 'systemPower', realAction: 'restart', action: 'restart', args: { action: 'restart' }, title: 'إعادة تشغيل الكمبيوتر (Restart)', reason: 'طلب إعادة تشغيل الجهاز', confirmationPrompt: 'متأكد إنك عايز تعمل ريستارت للجهاز؟' },
-          error: { code: 'CONFIRMATION_REQUIRED', reason: 'أمر إعادة التشغيل يتطلب موافقة صريحة.', recoveryHint: 'اضغط موافق أو قل: موافق / أيوة / أكد.' },
-          message: 'متأكد إنك عايز تعمل ريستارت للجهاز؟',
+          success: false,
+          verified: false,
+          state: 'awaiting_confirmation',
+          status: 'awaiting_confirmation',
+          requiresConfirmation: true,
+          action: 'power_control',
+          mode,
+          pendingAction: {
+            id: `power_${mode}_${Date.now()}`,
+            toolName: 'system_admin',
+            realAction: mode,
+            action: 'power_control',
+            args: { action: 'power_control', mode },
+            title: meta.title,
+            reason: `طلب ${meta.title}`,
+            confirmationPrompt: meta.prompt,
+          },
+          error: {
+            code: 'CONFIRMATION_REQUIRED',
+            reason: 'هذا الإجراء يتطلب موافقة صريحة.',
+            recoveryHint: 'اضغط موافق أو قل: موافق / أيوة.',
+          },
+          message: meta.prompt,
         });
       }
-      return new Promise((resolve) => {
-        exec('shutdown /r /t 0', { shell: 'cmd.exe' }, (err) => {
-          if (err) {
-            resolve(buildToolResult({ success: false, verified: false, state: 'failed', action: 'restart', message: 'فشل إعادة التشغيل.', error: { code: 'POWER_RESTART_FAILED', reason: err.message, recoveryHint: 'تأكد من صلاحيات المسؤول.' } }));
-          } else {
-            resolve(buildToolResult({ success: true, verified: true, state: 'completed', action: 'restart', message: 'جاري إعادة تشغيل الجهاز.' }));
-          }
-        });
-      });
-    }
 
-    if (action === 'shutdown') {
-      if (!isConfirmed) {
+      const { err } = await runExec(meta.cmd);
+      if (err) {
         return buildToolResult({
-          success: false, verified: false, state: 'awaiting_confirmation', status: 'awaiting_confirmation',
-          requiresConfirmation: true, action: 'shutdown',
-          pendingAction: { id: `power_shutdown_${Date.now()}`, toolName: 'systemPower', realAction: 'shutdown', action: 'shutdown', args: { action: 'shutdown' }, title: 'إيقاف تشغيل الكمبيوتر (Shutdown)', reason: 'طلب إيقاف تشغيل الجهاز', confirmationPrompt: 'متأكد إنك عايز تطفي الجهاز؟' },
-          error: { code: 'CONFIRMATION_REQUIRED', reason: 'أمر الإيقاف يتطلب موافقة صريحة.', recoveryHint: 'اضغط موافق أو قل: موافق / أيوة / أكد.' },
-          message: 'متأكد إنك عايز تطفي الجهاز؟',
+          success: false,
+          verified: false,
+          state: 'failed',
+          action: 'power_control',
+          mode,
+          message: `فشل تنفيذ ${mode}.`,
+          error: { code: 'POWER_EXEC_FAILED', reason: err.message },
         });
       }
-      return new Promise((resolve) => {
-        exec('shutdown /s /t 0', { shell: 'cmd.exe' }, (err) => {
-          if (err) {
-            resolve(buildToolResult({ success: false, verified: false, state: 'failed', action: 'shutdown', message: 'فشل إيقاف التشغيل.', error: { code: 'POWER_SHUTDOWN_FAILED', reason: err.message, recoveryHint: 'تأكد من صلاحيات المسؤول.' } }));
-          } else {
-            resolve(buildToolResult({ success: true, verified: true, state: 'completed', action: 'shutdown', message: 'جاري إيقاف تشغيل الجهاز.' }));
-          }
-        });
+      return buildToolResult({
+        success: true,
+        verified: true,
+        state: 'completed',
+        action: 'power_control',
+        mode,
+        message: meta.done,
       });
     }
 
-    if (action === 'open_task_manager') {
-      return new Promise((resolve) => {
-        exec('taskmgr.exe', { shell: 'cmd.exe' }, (err) => {
-          if (err) {
-            resolve(buildToolResult({ success: false, verified: false, state: 'failed', action: 'open_task_manager', message: 'فشل فتح مدير المهام.', error: { code: 'TASKMGR_FAILED', reason: err.message, recoveryHint: 'حاول مرة أخرى.' } }));
-          } else {
-            resolve(buildToolResult({ success: true, verified: true, state: 'completed', action: 'open_task_manager', message: 'حالا يا ريس، فتحتلك التاسك مانجر.' }));
-          }
-        });
-      });
+    if (action === 'system_health') {
+      if (!metric) {
+        return {
+          success: false,
+          verified: false,
+          state: 'failed',
+          action: 'system_health',
+          error: 'MISSING_PARAM',
+          message: 'يجب تحديد metric عند استدعاء system_health.',
+        };
+      }
+      return getSystemHealth(metric);
     }
 
-    if (action === 'system_stats') {
-      return getSystemStats();
+    if (action === 'network_check') {
+      return handleNetworkCheck({ target, category });
     }
 
     return buildToolResult({
@@ -115,56 +240,155 @@ export const systemPower = tool({
   },
 });
 
-async function getSystemStats() {
-  const psScript = `
-$mem = Get-CimInstance Win32_OperatingSystem;
-$totalMB = [math]::Round($mem.TotalVisibleMemorySize / 1MB, 2);
-$freeMB = [math]::Round($mem.FreePhysicalMemory / 1MB, 2);
-$usedPct = [math]::Round((1 - $freeMB / $totalMB) * 100, 1);
-$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty LoadPercentage;
-$bat = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1;
-$batPct = if ($bat) { [math]::Round($bat.EstimatedChargeRemaining, 0) } else { null };
-$ac = if ($bat) { $bat.BatteryStatus -eq 2 } else { null };
-Write-Output ("RAM:" + $usedPct + "|CPU:" + $cpu + "|BAT:" + $batPct + "|AC:" + $ac);
-`;
+export const systemPower = system_admin;
 
-  return new Promise((resolve) => {
-    exec(
-      `powershell -NoProfile -Command "${psScript.replace(/"/g, '\\"')}"`,
-      { shell: 'cmd.exe', timeout: 5000 },
-      (err, stdout) => {
-        if (err || !stdout) {
-          const totalGB = (os.totalmem() / (1024 ** 3)).toFixed(1);
-          const freeGB = (os.freemem() / (1024 ** 3)).toFixed(1);
-          const usedPct = ((1 - os.freemem() / os.totalmem()) * 100).toFixed(1);
-          const cpuCores = os.cpus().length;
-          resolve(buildToolResult({
-            success: true, verified: true, state: 'completed', action: 'system_stats',
-            message: `يا مظهر، الرام الإجمالي ${totalGB} جيجا، المتوفر ${freeGB} جيجا (استخدام حوالي ${usedPct}%)، والمعالج ${cpuCores} نواة على ${os.platform()}.`,
-            stats: { totalGB, freeGB, usedPct, cpuCores },
-          }));
-          return;
-        }
+function getInstantRamStat() {
+  const totalBytes = os.totalmem();
+  const freeBytes = os.freemem();
+  const usedPct = totalBytes > 0 ? Math.round((1 - freeBytes / totalBytes) * 1000) / 10 : 0;
+  return String(usedPct);
+}
 
-        const out = stdout.trim();
-        const parts = out.split('|');
-        const getVal = (label) => {
-          const p = parts.find((x) => x.startsWith(`${label}:`));
-          return p ? p.split(':')[1] : null;
-        };
-        const ramPct = getVal('RAM');
-        const cpuPct = getVal('CPU');
-        const batPct = getVal('BAT');
-        const onAc = getVal('AC') === 'True';
-        const acText = batPct === null ? 'لا بطارية مكتشفة' : onAc ? 'على الشاحن' : 'مش على الشاحن';
-        const batText = batPct === null ? 'غير متاح' : `${batPct}%`;
+function getInstantDiskStat() {
+  const drives = ['C', 'D'];
+  const parts = [];
+  for (const drive of drives) {
+    try {
+      const stat = fs.statfsSync(`${drive}:\\`);
+      const freeGB = Math.round(((stat.bavail * stat.bsize) / (1024 ** 3)) * 10) / 10;
+      const totalGB = Math.round(((stat.blocks * stat.bsize) / (1024 ** 3)) * 10) / 10;
+      parts.push(`${drive}:${freeGB}GB_free/${totalGB}GB`);
+    } catch {
+      // Drive not present or inaccessible
+    }
+  }
+  return parts.join(',');
+}
 
-        resolve(buildToolResult({
-          success: true, verified: true, state: 'completed', action: 'system_stats',
-          message: `يا مظهر، الرامات دلوقتي مستخدم منها ${ramPct}%، والمعالج ${cpuPct}%، والبطارية ${batText} (${acText}).`,
-          stats: { ramPct, cpuPct, batteryPct: batPct, onAcPower: onAc },
-        }));
-      }
+async function getSystemHealth(metric) {
+  const data = {};
+  if (metric === 'ram' || metric === 'all') {
+    data.RAM = getInstantRamStat();
+  }
+  if (metric === 'disk' || metric === 'all') {
+    const diskStr = getInstantDiskStat();
+    if (diskStr) data.DISK = diskStr;
+  }
+
+  if (metric === 'cpu' || metric === 'all') {
+    const cmd =
+      'powershell -NoProfile -Command "$cpu=(Get-CimInstance Win32_Processor|Select -First 1).LoadPercentage; Write-Output \\"CPU:$cpu\\""';
+    const { err, stdout } = await runExec(cmd, { shell: 'cmd.exe', timeout: 8000 });
+    if (err && !stdout && metric === 'cpu') {
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'failed',
+        action: 'system_health',
+        metric,
+        message: 'تعذر قراءة إحصائيات المعالج.',
+        error: { code: 'STATS_FAILED', reason: err.message },
+      });
+    }
+    if (stdout) {
+      const match = stdout.match(/CPU:(\d+(?:\.\d+)?)/i);
+      if (match) data.CPU = match[1];
+    }
+  }
+
+  const summary = [];
+  if (data.RAM !== undefined) summary.push(`الرام: ${data.RAM}%`);
+  if (data.CPU !== undefined) summary.push(`المعالج: ${data.CPU}%`);
+  if (data.DISK !== undefined) summary.push(`الأقراص: ${data.DISK}`);
+
+  return buildToolResult({
+    success: true,
+    verified: true,
+    state: 'completed',
+    action: 'system_health',
+    metric,
+    stats: data,
+    message: summary.length ? summary.join(' | ') : 'لا توجد إحصائيات متاحة.',
+  });
+}
+
+async function handleNetworkCheck({ target, category }) {
+  const config = loadNetworkConfig();
+  const prefix = config.defaultPrefix || '150.200.';
+
+  if (category || target === 'all') {
+    const cats = category && category !== 'all' ? [category] : ['gates', 'restaurants', 'servers'];
+    const summary = {};
+    await Promise.all(
+      cats.map(async (cat) => {
+        const list = Array.isArray(config[cat]) ? config[cat] : [];
+        summary[cat] = await Promise.all(
+          list.map(async (item) => {
+            const { host, port } = expandHostTarget(item.host, prefix);
+            const [pingRes, tcpRes] = await Promise.all([
+              pingHost(host),
+              port ? checkTcpPort(host, port, 800) : Promise.resolve(null),
+            ]);
+            const online = port ? (pingRes.online || tcpRes?.open) : pingRes.online;
+            return {
+              name: item.name,
+              host: port ? `${host}:${port}` : host,
+              online,
+              latencyMs: pingRes.latencyMs,
+              ...(tcpRes ? { tcpOpen: tcpRes.open } : {}),
+            };
+          })
+        );
+      })
     );
+
+    const total = Object.values(summary).flat().length;
+    const online = Object.values(summary).flat().filter((r) => r.online).length;
+    return buildToolResult({
+      success: true,
+      verified: true,
+      state: 'completed',
+      action: 'network_check',
+      category: category || 'all',
+      summary,
+      message: `فحص الشبكة (${category || 'الكل'}): ${online}/${total} جهاز شغال (Online).`,
+    });
+  }
+
+  if (target) {
+    const { host, port } = expandHostTarget(target, prefix);
+    const [pingRes, tcpRes] = await Promise.all([
+      pingHost(host),
+      port ? checkTcpPort(host, port, 800) : Promise.resolve(null),
+    ]);
+    const isUp = port ? (pingRes.online || tcpRes?.open) : pingRes.online;
+    return buildToolResult({
+      success: true,
+      verified: true,
+      state: 'completed',
+      action: 'network_check',
+      target: port ? `${host}:${port}` : host,
+      online: isUp,
+      latencyMs: pingRes.latencyMs,
+      tcpOpen: tcpRes ? tcpRes.open : undefined,
+      message: `${port ? `${host}:${port}` : host}: ${isUp ? 'Online' : 'Offline'} (${pingRes.latencyMs}ms)${tcpRes ? ` | TCP:${tcpRes.open ? 'Open' : 'Closed'}` : ''}`,
+    });
+  }
+
+  const [inet, flush] = await Promise.all([
+    pingHost('8.8.8.8'),
+    runExec('ipconfig /flushdns'),
+  ]);
+  const localIp = getLocalIpv4();
+  return buildToolResult({
+    success: true,
+    verified: true,
+    state: 'completed',
+    action: 'network_check',
+    localIp,
+    internetOnline: inet.online,
+    latencyMs: inet.latencyMs,
+    dnsFlushed: !flush.err,
+    message: `الإنترنت: ${inet.online ? 'متصل' : 'غير متصل'} (${inet.latencyMs}ms) | الـ IP المحلي: ${localIp} | تم عمل Flush DNS.`,
   });
 }

@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ZAZA AI Agent — مرجع الصناديق والأكشنات</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            font-family: 'Segoe UI', Tahoma, sans-serif;
+        }
+
+        body {
+            background: #020617;
+            color: #e2e8f0;
+            padding: 28px 18px;
+            line-height: 1.6;
+        }
+
+        .container {
+            max-width: 1100px;
+            margin: 0 auto;
+        }
+
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 16px;
+            border-bottom: 1px solid #1e293b;
+            padding-bottom: 20px;
+            margin-bottom: 28px;
+        }
+
+        h1 {
+            font-size: 1.6rem;
+            color: #38bdf8;
+        }
+
+        .subtitle {
+            color: #94a3b8;
+            font-size: 0.95rem;
+            margin-top: 4px;
+        }
+
+        .stats {
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+
+        .stat-card {
+            background: #0f172a;
+            border: 1px solid #1e293b;
+            padding: 10px 16px;
+            border-radius: 10px;
+            text-align: center;
+        }
+
+        .stat-card span {
+            display: block;
+            font-size: 1.3rem;
+            font-weight: bold;
+            color: #34d399;
+        }
+
+        .stat-card small {
+            color: #94a3b8;
+            font-size: 0.8rem;
+        }
+
+        .box {
+            background: #0f172a;
+            border: 1px solid #1e293b;
+            border-radius: 14px;
+            margin-bottom: 24px;
+            overflow: hidden;
+        }
+
+        .box-header {
+            padding: 16px 20px;
+            background: #1e293b66;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .box-title {
+            font-size: 1.15rem;
+            font-weight: bold;
+            color: #f8fafc;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .badge {
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 0.8rem;
+            font-weight: bold;
+        }
+
+        .badge-done {
+            background: #065f46;
+            color: #6ee7b7;
+            border: 1px solid #10b98155;
+        }
+
+        .badge-next {
+            background: #1e3a8a;
+            color: #93c5fd;
+            border: 1px solid #3b82f655;
+        }
+
+        .badge-planned {
+            background: #334155;
+            color: #cbd5e1;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        th,
+        td {
+            padding: 13px 18px;
+            text-align: right;
+            border-top: 1px solid #1e293b;
+            font-size: 0.92rem;
+        }
+
+        th {
+            background: #0b1120;
+            color: #94a3b8;
+            font-weight: 600;
+        }
+
+        tr:hover td {
+            background: #1e293b33;
+        }
+
+        code {
+            background: #1e293b;
+            color: #38bdf8;
+            padding: 2px 7px;
+            border-radius: 5px;
+            font-family: Consolas, monospace;
+            font-size: 0.86rem;
+            direction: ltr;
+            display: inline-block;
+        }
+
+        .status-ok {
+            color: #34d399;
+            font-weight: bold;
+        }
+
+        .status-warn {
+            color: #fbbf24;
+            font-weight: bold;
+        }
+
+        .status-todo {
+            color: #94a3b8;
+        }
+
+        .note {
+            background: #0f172a;
+            border-right: 4px solid #38bdf8;
+            padding: 14px 18px;
+            border-radius: 8px;
+            color: #cbd5e1;
+            font-size: 0.9rem;
+            margin-top: 10px;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <header>
+            <div>
+                <h1>ZAZA AI Agent — المرجع الهندسي للصناديق والأكشنات</h1>
+                <p class="subtitle">خريطة التنفيذ والتحقق الفعلي (Verify-After-Act) لبيئة Windows — تحديث ديسمبر 2026
+                </p>
+            </div>
+            <div class="stats">
+                <div class="stat-card"><span>2 / 5</span><small>صناديق مكتملة</small></div>
+                <div class="stat-card"><span>7</span><small>أكشنات رئيسية مفعّلة</small></div>
+                <div class="stat-card"><span>~93%</span><small>دقة التوجيه والتنفيذ</small></div>
+            </div>
+        </header>
+
+        <!-- BOX 1: system_admin -->
+        <section class="box">
+            <div class="box-header">
+                <div class="box-title">📦 الصندوق 1: <code>system_admin</code> (إدارة الطاقة والهاردوير والشبكة)</div>
+                <span class="badge badge-done">✅ مكتمل ومقفول (Locked)</span>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width: 18%;">الأكشن</th>
+                        <th style="width: 28%;">الأوضاع (Modes)</th>
+                        <th style="width: 38%;">الوصف وآلية التحقق</th>
+                        <th style="width: 16%;">الحالة</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><code>power_control</code></td>
+                        <td><code>lock</code>, <code>sleep</code>, <code>restart</code>, <code>shutdown</code></td>
+                        <td>قفل فوري للشاشة، وكارت تأكيد أحمر (HITL) لأوامر السليب والريستارت والشت داون.</td>
+                        <td class="status-ok">✅ تم التحقق</td>
+                    </tr>
+                    <tr>
+                        <td><code>system_health</code></td>
+                        <td><code>ram</code>, <code>disk</code>, <code>cpu</code>, <code>all</code></td>
+                        <td>قراءة فورية (0-1ms) للرامات ومساحة الأقراص C و D عبر Node.js، والـ CPU عبر PowerShell.</td>
+                        <td class="status-ok">✅ تم التحقق</td>
+                    </tr>
+                    <tr>
+                        <td><code>network_check</code></td>
+                        <td><code>target</code> (IP/Port), <code>category</code></td>
+                        <td>توسيع اختصار IP مثل <code>11.25</code>، فحص البورتات TCP، وفحص أجهزة Dream Park.</td>
+                        <td class="status-ok">✅ تم التحقق</td>
+                    </tr>
+                </tbody>
+            </table>
+        </section>
+
+        <!-- BOX 2: mediaControl -->
+        <section class="box">
+            <div class="box-header">
+                <div class="box-title">📦 الصندوق 2: <code>mediaControl</code> (الصوت والميديا والشاشات)</div>
+                <span class="badge badge-done">✅ مكتمل (جاهز للتجربة اليدوية)</span>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width: 18%;">الأكشن</th>
+                        <th style="width: 28%;">الأوضاع (Modes)</th>
+                        <th style="width: 38%;">الوصف وآلية التحقق</th>
+                        <th style="width: 16%;">الحالة</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><code>volume</code></td>
+                        <td><code>set</code>, <code>up</code>, <code>down</code>, <code>mute</code>,
+                            <code>unmute</code>, <code>get</code>, <code>output</code></td>
+                        <td>ضبط الصوت الفعلي عبر COM <code>IAudioEndpointVolume</code> + قراءة النسبة بعد التنفيذ +
+                            تبديل مخرج السماعة/الهيدفون.</td>
+                        <td class="status-ok">✅ تم التحقق (6/6)</td>
+                    </tr>
+                    <tr>
+                        <td><code>playback</code></td>
+                        <td><code>play_pause</code>, <code>next</code>, <code>previous</code>, <code>stop</code>,
+                            <code>fullscreen</code></td>
+                        <td>التحكم في تشغيل وإيقاف وتقليب الميديا وملء الشاشة عبر Win32 <code>keybd_event</code>.</td>
+                        <td class="status-ok">✅ تم التحقق (5/5)</td>
+                    </tr>
+                    <tr>
+                        <td><code>display_mode</code></td>
+                        <td><code>internal</code>, <code>external</code>, <code>clone</code>, <code>extend</code>,
+                            <code>screen_off</code></td>
+                        <td>تبديل أوضاع الشاشات عبر <code>DisplaySwitch.exe</code> والتحقق من عدد الشاشات النشطة + إطفاء
+                            نور الشاشة.</td>
+                        <td class="status-ok">✅ تم التحقق</td>
+                    </tr>
+                    <tr>
+                        <td><code>brightness</code></td>
+                        <td><code>set</code>, <code>up</code>, <code>down</code>, <code>get</code></td>
+                        <td>التحكم في سطوع شاشة اللابتوب عبر WMI مع معالجة آمنة للشاشات الخارجية غير المدعومة.</td>
+                        <td class="status-ok">✅ تم التحقق</td>
+                    </tr>
+                    <tr>
+                        <td><code>night_light</code></td>
+                        <td><code>on</code>, <code>off</code> (ضمن <code>display_mode</code>)</td>
+                        <td>تعديل مفتاح الريجستري المشفّر للوضع الليلي في ويندوز 10/11 (يحتاج تحديث لاحق للبايتات).</td>
+                        <td class="status-warn">⚠️ اختياري لاحقاً</td>
+                    </tr>
+                </tbody>
+            </table>
+        </section>
+
+        <!-- BOX 3: app_launcher (NEXT) -->
+        <section class="box">
+            <div class="box-header">
+                <div class="box-title">📦 الصندوق 3: <code>app_launcher</code> (إدارة التطبيقات والنوافذ والروابط)</div>
+                <span class="badge badge-next">🔜 الخطوة القادمة (Task 3)</span>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width: 18%;">الأكشن المقترح</th>
+                        <th style="width: 28%;">الأوضاع (Modes)</th>
+                        <th style="width: 38%;">النطاق المخطط</th>
+                        <th style="width: 16%;">الحالة</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><code>open_app</code></td>
+                        <td>تطبيقات النظام، الديسكتوب، الأسماء المستعارة</td>
+                        <td>فتح Chrome, VS Code, Notepad, Task Manager وأي برنامج عبر <code>where.exe</code>
+                            والاختصارات.</td>
+                        <td class="status-todo">⏳ لم يبدأ</td>
+                    </tr>
+                    <tr>
+                        <td><code>close_app</code></td>
+                        <td>إغلاق ذكي + حماية العمليات الحرجة</td>
+                        <td>البحث في <code>tasklist</code> وإغلاق البرامج مع حظر <code>explorer.exe</code>
+                            و<code>node.exe</code> تماماً.</td>
+                        <td class="status-todo">⏳ لم يبدأ</td>
+                    </tr>
+                    <tr>
+                        <td><code>open_url</code></td>
+                        <td>روابط مباشرة أو بحث يوتيوب/ويب</td>
+                        <td>فتح مواقع محددة أو تبويبات جديدة في المتصفح الافتراضي.</td>
+                        <td class="status-todo">⏳ لم يبدأ</td>
+                    </tr>
+                </tbody>
+            </table>
+        </section>
+
+        <!-- BOX 4 & 5: Planned -->
+        <section class="box">
+            <div class="box-header">
+                <div class="box-title">📦 الصناديق المستقبلية: <code>screen_workspace</code> &amp;
+                    <code>filesystem_mcp</code></div>
+                <span class="badge badge-planned">📋 في الخطة</span>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th style="width: 18%;">الصندوق</th>
+                        <th style="width: 28%;">الأكشنات المخططة</th>
+                        <th style="width: 38%;">الهدف</th>
+                        <th style="width: 16%;">الحالة</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr>
+                        <td><code>screen_workspace</code></td>
+                        <td><code>screenshot</code>, <code>window_snap</code></td>
+                        <td>التقاط لقطات الشاشة وإرسالها للموبايل على الشبكة المحلية عبر Socket.IO.</td>
+                        <td class="status-todo">⏳ مؤجل</td>
+                    </tr>
+                    <tr>
+                        <td><code>filesystem_mcp</code></td>
+                        <td><code>list</code>, <code>search</code>, <code>read</code></td>
+                        <td>البحث الآمن في الملفات والمجلدات المحددة فقط.</td>
+                        <td class="status-todo">⏳ مؤجل</td>
+                    </tr>
+                </tbody>
+            </table>
+        </section>
+
+        <div class="note">
+            <strong>قواعد الحماية المعمارية المفعّلة:</strong> عزل سياق الأدوات القديمة في الجلسات (Stateless Tool
+            Execution) • التحقق الفعلي بعد كل أمر (Verify-After-Act) • بوابة حسم الغموض التفاعلية (Ambiguity Guard) عند
+            تداخل الكلمات مثل "اطفي الشاشة".
+        </div>
+    </div>
+</body>
+
+</html>

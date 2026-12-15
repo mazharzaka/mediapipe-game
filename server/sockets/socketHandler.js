@@ -308,7 +308,7 @@ export function setupSocketHandler(io) {
         const fastDomain =
           fastPathMatch.type === "greeting" || fastPathMatch.type === "unclear_speech"
             ? "chat"
-            : fastPathMatch.type === "power"
+            : fastPathMatch.type === "power" || fastPathMatch.type === "system_admin"
               ? "power"
               : fastPathMatch.type === "scroll" || fastPathMatch.type === "url" || fastPathMatch.type === "tab"
                 ? "browser"
@@ -543,7 +543,7 @@ export function setupSocketHandler(io) {
         const realAction = inferRealAction(effectiveText, effectiveDomain);
         const toolName =
           realAction === "restart" || realAction === "shutdown"
-            ? "controlPower"
+            ? "system_admin"
             : realAction === "kill"
               ? "listOrKillProcess"
               : realAction === "delete"
@@ -1075,7 +1075,7 @@ export function setupSocketHandler(io) {
             text: `تم التأكيد وتنفيذ الإجراء (${realAction}) بنجاح: ${execResult?.message || ""}`,
             executedTools: [
               {
-                name: pending.toolName || "controlPower",
+                name: pending.toolName || "system_admin",
                 args: pending.args || { action: realAction },
                 result: execResult,
               },

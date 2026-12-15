@@ -110,6 +110,8 @@ export function getDb() {
       route_type TEXT,
       model_used TEXT,
       tools_called TEXT,
+      tool_args TEXT,
+      tool_results TEXT,
       total_tokens INTEGER DEFAULT 0,
       latency_ms INTEGER DEFAULT 0,
       status TEXT,
@@ -146,6 +148,16 @@ export function getDb() {
     const cols = db.prepare("PRAGMA table_info(messages)").all();
     if (!cols.some((c) => c.name === "is_compacted")) {
       db.exec("ALTER TABLE messages ADD COLUMN is_compacted INTEGER NOT NULL DEFAULT 0;");
+    }
+  } catch (_) {}
+
+  try {
+    const logCols = db.prepare("PRAGMA table_info(request_logs)").all();
+    if (!logCols.some((c) => c.name === "tool_args")) {
+      db.exec("ALTER TABLE request_logs ADD COLUMN tool_args TEXT;");
+    }
+    if (!logCols.some((c) => c.name === "tool_results")) {
+      db.exec("ALTER TABLE request_logs ADD COLUMN tool_results TEXT;");
     }
   } catch (_) {}
 
@@ -843,6 +855,16 @@ export function searchFileIndex(query, limit = 5) {
   return scored.slice(0, limit);
 }
 
+function compactTelemetryJson(value, maxLen = 500) {
+  if (value == null) return null;
+  try {
+    const str = typeof value === "string" ? value : JSON.stringify(value);
+    return str.length > maxLen ? `${str.slice(0, maxLen)}...` : str;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Safely log request telemetry into request_logs without throwing or blocking response.
  */
@@ -858,6 +880,8 @@ export function logRequestTelemetry(entry = {}) {
       : entry.toolsCalled != null
         ? String(entry.toolsCalled)
         : null;
+    const toolArgs = compactTelemetryJson(entry.toolArgs, 500);
+    const toolResults = compactTelemetryJson(entry.toolResults, 500);
     const totalTokens = Number.isFinite(Number(entry.totalTokens))
       ? Math.max(0, Math.round(Number(entry.totalTokens)))
       : 0;
@@ -870,14 +894,16 @@ export function logRequestTelemetry(entry = {}) {
     db.prepare(`
       INSERT INTO request_logs (
         session_id, user_query, route_type, model_used,
-        tools_called, total_tokens, latency_ms, status, error_reason
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        tools_called, tool_args, tool_results, total_tokens, latency_ms, status, error_reason
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       sessionId,
       userQuery,
       routeType,
       modelUsed,
       toolsCalled,
+      toolArgs,
+      toolResults,
       totalTokens,
       latencyMs,
       status,

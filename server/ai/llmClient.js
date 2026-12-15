@@ -16,7 +16,7 @@ dotenv.config();
 // In-Memory Circuit Breaker Health Map per model
 export const CIRCUIT_BREAKER_THRESHOLD = 2;
 export const CIRCUIT_BREAKER_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
-export const DEFAULT_ATTEMPT_TIMEOUT_MS = 5500;
+export const DEFAULT_ATTEMPT_TIMEOUT_MS = 8500;
 export const modelHealthMap = new Map();
 
 export function isCircuitBreakerTriggerError(err) {
@@ -105,8 +105,6 @@ export function resetCircuitBreaker(modelName = null) {
 // Reference Quota Limits
 export const QUOTA_LIMITS = {
   'openai/gpt-oss-120b': { rpm: 30, rpd: 1000, provider: 'groq' },
-  'llama-3.1-8b-instant': { rpm: 30, rpd: 1000, provider: 'groq' },
-  'gemini-flash-lite-latest': { rpm: 15, rpd: 1000, provider: 'google' },
   'gemini-3.1-flash-lite': { rpm: 15, rpd: 1000, provider: 'google' },
 };
 
@@ -395,13 +393,11 @@ export function buildCloudLadder(options = {}) {
   const groqModels = groqKey
     ? [
         { modelName: 'openai/gpt-oss-120b', provider: 'groq', timeoutMs },
-        { modelName: 'llama-3.1-8b-instant', provider: 'groq', timeoutMs },
       ]
     : [];
 
   const googleModels = googleKey
     ? [
-        { modelName: 'gemini-flash-lite-latest', provider: 'google', timeoutMs },
         { modelName: 'gemini-3.1-flash-lite', provider: 'google', timeoutMs },
       ]
     : [];

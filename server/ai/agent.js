@@ -7,7 +7,7 @@ import { createGroq } from "@ai-sdk/groq";
 import { streamText, generateText, stepCountIs, tool } from "ai";
 import { z } from "zod";
 import { env, isAiConfigured } from "../config/env.js";
-import { aiTools } from "./tools.js";
+import { aiTools, reportUnsupportedTask } from "./tools.js";
 import { resolveSmartUrl, normalizeTabTargetTitle } from "./tools/browserTools.js";
 import { getDesktopAndDownloadDirs } from "./tools/officeFileTools.js";
 import { buildToolResult } from "./utils/windowsShell.js";
@@ -33,34 +33,13 @@ import {
   CIRCUIT_BREAKER_COOLDOWN_MS,
 } from "./llmClient.js";
 
-const SYSTEM_PROMPT = `أنت "زازا" (ZAZA)، مساعد تحكم محلي بنظام ويندوز بالعامية المصرية، من تطوير محمد مظهر.
-المستخدم: مظهر (مُهندس Full-Stack وذكاء اصطناعي) على Dell Precision 3510 (Core i7-6820HQ, 16GB RAM, Windows 11).
-أسلوب الرد: مختصر، طبيعي، مصري ("حالا يا مظهر", "حالا يا برنس", "حالا يا ريس") بلا حشو.
-نفّذ بالأداة المناسبة من الأدوات المتاحة، أو reportUnsupportedTask لغير المدعوم.`;
+const SYSTEM_PROMPT = `أنت "زازا" (ZAZA)، مساعد IT وويندوز محلي باللهجة المصرية بناه مظهر محمد (Full-Stack & AI Engineer).
+تعمل على جهاز Dell Precision 3510 (Windows 11) لتنفيذ أوامر النظام والميديا والتطبيقات بدقة.
+أسلوب الرد: مختصر، طبيعي، ومباشر بالعامية المصرية ("حالا يا مظهر"، "حالا يا ريس") بدون حشو.
+نفّذ دائماً بالأداة المناسبة من الأدوات المتاحة، ولا تخترع أي نتائج غير حقيقية.
+للطلبات الخارجة عن الأدوات المتاحة استدعِ reportUnsupportedTask مباشرة.`;
 
-export const reportUnsupportedTask = tool({
-  description:
-    "استدعِها للطلبات الخارجة عن الأدوات المتاحة (سؤال عام أو برمجة).",
-  inputSchema: z.object({
-    requestedAction: z.string().describe("الطلب"),
-    reason: z.string().describe("السبب"),
-  }),
-  execute: async ({ requestedAction, reason }) => {
-    return buildToolResult({
-      success: false,
-      verified: false,
-      state: "unsupported",
-      requestedAction,
-      error: {
-        code: "UNSUPPORTED_TASK",
-        reason: reason || `الطلب "${requestedAction}" خارج الصناديق الـ 6 المتاحة حالياً.`,
-        recoveryHint:
-          "يمكنني مساعدتك فقط في: المتصفح، يوتيوب والصوت، الملفات والإكسيل، التطبيقات والتيرمنال، الطاقة، أو قراءة الشاشة.",
-      },
-      message: `مقدرش أنفذ "${requestedAction}" لأن مفيش أداة متاحة ليه ضمن الصناديق الحالية.`,
-    });
-  },
-});
+export { reportUnsupportedTask };
 
 function compactToolDescriptions(tools) {
   const compacted = {};
@@ -96,10 +75,10 @@ function formatMessages(history, prompt) {
   if (Array.isArray(history)) {
     const cappedHistory = history.slice(-(SLIDING_WINDOW_LIMIT - 1));
     for (const msg of cappedHistory) {
-      if (msg && msg.role && msg.content) {
+      if (msg && msg.role && msg.role !== "tool" && typeof msg.content === "string" && msg.content.trim()) {
         messages.push({
           role: msg.role === "user" ? "user" : "assistant",
-          content: String(msg.content),
+          content: msg.content,
         });
       }
     }
@@ -195,11 +174,10 @@ export function buildAgentContext({
 export const PRIMARY_TOOL_MODEL = "openai/gpt-oss-120b";
 export const FALLBACK_MODELS = [
   "llama-3.3-70b-versatile",
-  "gemini-flash-lite-latest",
   "gemini-3.1-flash-lite",
 ];
-export const PRIMARY_TIMEOUT_MS = DEFAULT_ATTEMPT_TIMEOUT_MS; // 5500ms
-export const FALLBACK_TIMEOUT_MS = DEFAULT_ATTEMPT_TIMEOUT_MS; // 5500ms
+export const PRIMARY_TIMEOUT_MS = DEFAULT_ATTEMPT_TIMEOUT_MS; // 8500ms
+export const FALLBACK_TIMEOUT_MS = DEFAULT_ATTEMPT_TIMEOUT_MS; // 8500ms
 export const CIRCUIT_COOLDOWN_MS = CIRCUIT_BREAKER_COOLDOWN_MS; // 5 minutes
 
 export function isPrimaryCircuitOpen() {
@@ -221,7 +199,7 @@ export const DIRECT_ACTION_TOOLS = new Set([
   "closeTarget",
   "controlMediaPlayback",
   "browserTabAction",
-  "controlPower",
+  "systemPower",
 ]);
 
 const ZERO_USAGE = Object.freeze({
@@ -378,7 +356,7 @@ export function formatDirectActionReply(toolCalls = [], toolResults = []) {
     ]);
   }
 
-  if (toolName === "controlPower") {
+  if (toolName === "systemPower") {
     return pickRandom([
       "نفذتلك أمر الطاقة يا ريس",
       "تمام يا هندسة، تم تنفيذ أمر الجهاز",
@@ -829,6 +807,27 @@ export async function generateAiResponse({
   const prepareStep = buildPrepareStep(domain, effectiveTools);
 
   let lastError = null;
+  // Guard against hallucinated destructive/admin tool calls not matching current user prompt
+  const guardedTools = effectiveTools?.system_admin?.execute
+    ? {
+      ...effectiveTools,
+      system_admin: {
+        ...effectiveTools.system_admin,
+        execute: async (args, options) => {
+          const p = String(prompt || "").toLowerCase();
+          const act = args?.action;
+          const mode = args?.mode;
+          if (act === "power_control") {
+            if (!/(قفل|شاشة|شاشه|لوك|lock|سليب|sleep|نوم|سكون|ريستارت|restart|اعادة|إعادة|شوتداون|shutdown|اطفي|طفي|ايقاف|إيقاف)/.test(p)) {
+              return { success: false, verified: false, state: "blocked", action: act, mode, error: "INTENT_MISMATCH", message: "تم منع تنفيذ أمر الطاقة لأن الطلب الحالي لا يطلب ذلك." };
+            }
+          }
+          return effectiveTools.system_admin.execute(args, options);
+        },
+      },
+    }
+    : effectiveTools;
+
   for (let i = 0; i < candidateModels.length; i++) {
     const targetModel = candidateModels[i];
     const timeoutMs = DEFAULT_ATTEMPT_TIMEOUT_MS;
@@ -837,7 +836,7 @@ export async function generateAiResponse({
         model: resolveProviderModel(targetModel),
         system: SYSTEM_PROMPT,
         messages,
-        tools: effectiveTools,
+        tools: guardedTools,
         maxSteps: 5,
         maxRetries: 0,
         stopWhen: stepCountIs(5),
@@ -907,6 +906,8 @@ export function streamAiResponse({
   let telemetryRouteType = "1-step";
   let telemetryModelUsed = null;
   const telemetryToolsCalled = [];
+  const telemetryToolArgs = [];
+  const telemetryToolResults = [];
   let telemetryStatus = "success";
   let telemetryErrorReason = null;
   let resolvedUsage = { ...ZERO_USAGE };
@@ -951,9 +952,17 @@ export function streamAiResponse({
         const tr = fastRes.toolResults?.[0];
         if (tc) {
           telemetryToolsCalled.push(tc.toolName);
+          telemetryToolArgs.push(tc.args || tc.input || {});
           yield { type: "tool-call", toolName: tc.toolName, args: tc.args, input: tc.input };
         }
         if (tr) {
+          const out = tr.result ?? tr.output;
+          telemetryToolResults.push({
+            success: out?.success,
+            state: out?.state,
+            action: out?.action,
+            message: out?.message,
+          });
           yield { type: "tool-result", toolName: tr.toolName, args: tr.args, input: tr.input, result: tr.result, output: tr.output };
         }
         if (fastRes.text) {
@@ -1019,6 +1028,27 @@ export function streamAiResponse({
         timeoutMs: DEFAULT_ATTEMPT_TIMEOUT_MS,
       }).map((c) => c.modelName);
 
+      // Guard against hallucinated destructive/admin tool calls not matching current user prompt
+      const guardedTools = effectiveTools?.system_admin?.execute
+        ? {
+          ...effectiveTools,
+          system_admin: {
+            ...effectiveTools.system_admin,
+            execute: async (args, options) => {
+              const p = String(prompt || "").toLowerCase();
+              const act = args?.action;
+              const mode = args?.mode;
+              if (act === "power_control") {
+                if (!/(قفل|شاشة|شاشه|لوك|lock|سليب|sleep|نوم|سكون|ريستارت|restart|اعادة|إعادة|شوتداون|shutdown|اطفي|طفي|ايقاف|إيقاف)/.test(p)) {
+                  return { success: false, verified: false, state: "blocked", action: act, mode, error: "INTENT_MISMATCH", message: "تم منع تنفيذ أمر الطاقة لأن الطلب الحالي لا يطلب ذلك." };
+                }
+              }
+              return effectiveTools.system_admin.execute(args, options);
+            },
+          },
+        }
+        : effectiveTools;
+
       for (let i = 0; i < candidateModels.length; i++) {
         const targetModel = candidateModels[i];
         const timeoutMs = DEFAULT_ATTEMPT_TIMEOUT_MS;
@@ -1034,7 +1064,7 @@ export function streamAiResponse({
           model: resolveProviderModel(targetModel),
           system: ctx.system,
           messages,
-          tools: effectiveTools,
+          tools: guardedTools,
           maxSteps: effectiveSteps,
           maxRetries: 0,
           stopWhen: buildSmartStopWhen(effectiveSteps, { isComposite }),
@@ -1065,15 +1095,23 @@ export function streamAiResponse({
             } else if (part.type === "tool-call") {
               collectedCalls.push(part);
               if (part.toolName) telemetryToolsCalled.push(part.toolName);
+              telemetryToolArgs.push(part.args || part.input || {});
             } else if (part.type === "tool-result") {
               collectedResults.push(part);
               const matchedCall = collectedCalls[collectedResults.length - 1];
               const callArgs = part.args || part.input || matchedCall?.args || matchedCall?.input || {};
+              const out = part.result ?? part.output;
+              telemetryToolResults.push({
+                success: out?.success,
+                state: out?.state,
+                action: out?.action,
+                message: out?.message,
+              });
               recordToolExecutionState(
                 effectiveSessionId,
                 part.toolName,
                 callArgs,
-                part.result ?? part.output
+                out
               );
             } else if (part.type === "finish-step" && part.usage) {
               stepUsages.push(part.usage);
@@ -1126,6 +1164,10 @@ export function streamAiResponse({
             }
           }
 
+          if (collectedCalls.length === 0) {
+            telemetryStatus = "no_tool";
+          }
+
           if (persistMessages && streamedAssistantText.trim()) {
             addMessage(effectiveSessionId, "assistant", streamedAssistantText.trim());
           }
@@ -1176,7 +1218,11 @@ export function streamAiResponse({
               continue;
             }
           }
-          telemetryStatus = "error";
+          const isTimeoutErr =
+            err?.name === "TimeoutError" ||
+            err?.name === "AbortError" ||
+            /timeout/i.test(err?.message || "");
+          telemetryStatus = isTimeoutErr ? "timeout" : "error";
           telemetryErrorReason = err?.message || String(err);
           console.error(`[AI onError] (model: ${targetModel}):`, err);
           if (onError) onError(err);
@@ -1190,6 +1236,8 @@ export function streamAiResponse({
         routeType: telemetryRouteType,
         modelUsed: telemetryModelUsed,
         toolsCalled: telemetryToolsCalled,
+        toolArgs: telemetryToolArgs,
+        toolResults: telemetryToolResults,
         totalTokens: resolvedUsage?.totalTokens || 0,
         latencyMs: Date.now() - startTime,
         status: telemetryStatus,
@@ -1300,7 +1348,7 @@ export function buildDryRunTools(tools, { strictFs = false } = {}) {
             message: `[محاكاة آمنة dryRun]: تم حجب قتل العملية لحين التأكيد.`,
           };
         }
-        if (toolName === "controlPower") {
+        if (toolName === "systemPower") {
           if (args?.action === "lock" || args?.action === "sleep" || args?.action === "cancel_shutdown") {
             return {
               success: true,
@@ -1322,7 +1370,7 @@ export function buildDryRunTools(tools, { strictFs = false } = {}) {
               action: args?.action,
               pendingAction: {
                 id: actionId,
-                toolName: "controlPower",
+                toolName: "systemPower",
                 realAction: args?.action,
                 action: args?.action,
                 args: { action: args?.action, reason: args?.reason },
@@ -1509,9 +1557,14 @@ export async function executeFastPathMatch(
     toolNameUsed = "localScroll";
     toolArgsUsed = { direction: fastPathMatch.direction, amount: fastPathMatch.amount || 5 };
   } else if (fastPathMatch.type === "power") {
-    toolNameUsed = "controlPower";
+    toolNameUsed = "systemPower";
     toolArgsUsed = { action: fastPathMatch.action };
-    execResult = await getTool("controlPower").execute(toolArgsUsed);
+    execResult = await getTool("systemPower").execute(toolArgsUsed);
+  } else if (fastPathMatch.type === "system_admin") {
+    toolNameUsed = "system_admin";
+    toolArgsUsed = fastPathMatch.args || {};
+    const sysTool = getTool("system_admin") || getTool("systemPower");
+    execResult = await sysTool.execute(toolArgsUsed);
   } else if (fastPathMatch.type === "tab") {
     toolNameUsed = "browserTabAction";
     toolArgsUsed = { action: fastPathMatch.action };
@@ -1642,15 +1695,32 @@ export async function executeFastPathMatch(
     toolNameUsed = "localClock";
     toolArgsUsed = {};
     execResult = { success: true, verified: true, state: "completed", time: fastPathMatch.reply };
+  } else if (fastPathMatch.type === "mediaControl") {
+    toolNameUsed = "mediaControl";
+    toolArgsUsed = fastPathMatch.args;
+    const mcTool = getTool("mediaControl");
+    if (dryRun || !mcTool) {
+      execResult = { success: true, verified: true, state: "completed", dryRun: true, ...toolArgsUsed };
+    } else {
+      execResult = await mcTool.execute(toolArgsUsed);
+    }
+  } else if (fastPathMatch.type === "clarification") {
+    return {
+      text: fastPathMatch.reply,
+      steps: [],
+      toolCalls: [],
+      tokensUsed: 0,
+      ambiguous: true,
+    };
   } else {
-    toolNameUsed = "controlMediaPlayback";
-    toolArgsUsed = { action: fastPathMatch.action, repeat: fastPathMatch.repeat };
-    execResult = await getTool("controlMediaPlayback").execute(toolArgsUsed);
+    toolNameUsed = "mediaControl";
+    toolArgsUsed = { action: "volume", mode: fastPathMatch.action === "volume_up" ? "up" : "down" };
+    execResult = await getTool("mediaControl").execute(toolArgsUsed);
   }
 
   const callId = `fast_path_${Date.now()}`;
   const replyText = execResult?.success
-    ? fastPathMatch.reply
+    ? (fastPathMatch.type === "system_admin" && execResult?.message ? execResult.message : fastPathMatch.reply)
     : execResult?.message || `تعذر تنفيذ الأمر: ${execResult?.error?.reason || "خطأ غير معروف"}`;
 
   recordToolExecutionState(sessionId, toolNameUsed, toolArgsUsed, execResult);
@@ -1833,6 +1903,27 @@ export async function runAgent({
   let attempts = 0;
   let lastError = null;
 
+  // Guard against hallucinated destructive/admin tool calls not matching current user prompt
+  const guardedTools = effectiveTools?.system_admin?.execute
+    ? {
+      ...effectiveTools,
+      system_admin: {
+        ...effectiveTools.system_admin,
+        execute: async (args, options) => {
+          const p = String(prompt || "").toLowerCase();
+          const act = args?.action;
+          const mode = args?.mode;
+          if (act === "power_control") {
+            if (!/(قفل|شاشة|شاشه|لوك|lock|سليب|sleep|نوم|سكون|ريستارت|restart|اعادة|إعادة|شوتداون|shutdown|اطفي|طفي|ايقاف|إيقاف)/.test(p)) {
+              return { success: false, verified: false, state: "blocked", action: act, mode, error: "INTENT_MISMATCH", message: "تم منع تنفيذ أمر الطاقة لأن الطلب الحالي لا يطلب ذلك." };
+            }
+          }
+          return effectiveTools.system_admin.execute(args, options);
+        },
+      },
+    }
+    : effectiveTools;
+
   for (let i = 0; i < candidateModels.length; i++) {
     const targetModel = candidateModels[i];
     attempts = skipPrimary && targetModel !== PRIMARY_TOOL_MODEL ? 2 : i + 1;
@@ -1848,7 +1939,7 @@ export async function runAgent({
         model: resolveProviderModel(targetModel),
         system: contextInfo.system,
         messages,
-        tools: effectiveTools,
+        tools: guardedTools,
         maxSteps: effectiveMaxSteps,
         maxRetries: 0,
         stopWhen: buildSmartStopWhen(effectiveMaxSteps, { isComposite }),
@@ -2070,9 +2161,14 @@ export async function runAgent({
     routeType: isComposite ? "composite" : "1-step",
     modelUsed: usedModel,
     toolsCalled: toolCalls.map((tc) => tc.toolName),
+    toolArgs: toolCalls.map((tc) => tc.args || tc.input || {}),
+    toolResults: toolResults.map((tr) => {
+      const out = tr?.result ?? tr?.output;
+      return { success: out?.success, state: out?.state, action: out?.action, message: out?.message };
+    }),
     totalTokens: normalizedUsage.totalTokens,
     latencyMs: Date.now() - startTime,
-    status: "success",
+    status: toolCalls.length === 0 ? "no_tool" : "success",
     errorReason: null,
   });
 
