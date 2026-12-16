@@ -1,6 +1,6 @@
 import { Communicate } from "edge-tts-universal";
 
-const DEFAULT_VOICE = "ar-EG-SalmaNeural";
+const DEFAULT_VOICE = "ar-EG-ShakirNeural";
 const MAX_CACHE_SIZE = 50;
 const ttsCache = new Map();
 
@@ -19,9 +19,13 @@ export function cleanTextForTts(rawText) {
     .trim();
 }
 
+export function sanitizeForSpeech(rawText) {
+  return cleanTextForTts(rawText);
+}
+
 /**
  * Synthesizes Egyptian Arabic speech as an MP3 Buffer (audio/mpeg).
- * Default voice: ar-EG-SalmaNeural (natural, free, zero API keys).
+ * Default voice: ar-EG-ShakirNeural (Egyptian male, natural, free, zero API keys).
  * Uses an in-memory LRU-like cache for the last 50 sentences.
  * Fails fast after 4s if Microsoft's TTS endpoint is slow or offline.
  */

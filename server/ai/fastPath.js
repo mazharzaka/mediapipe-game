@@ -3,6 +3,7 @@ import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import { getAlias } from "./memoryStore.js";
+import { hasConfirmedAppMatch } from "./tools/appLauncherTool.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -497,7 +498,7 @@ function matchSystemAdminFastPath(lower) {
     };
   }
 
-  if (/^(?:ال?معالج\s*كام|ال?بروسيسور\s*كام|استهلاك\s+ال?(?:معالج|بروسيسور)|cpu)$/i.test(lower)) {
+  if (/^(?:ال?معالج\s*كام|ال?بروسيسور\s*كام|(?:استهلاك|حال[هة])\s+ال?(?:معالج|بروسيسور)(?:\s+cpu)?|حال[هة]\s+cpu|cpu)$/i.test(lower)) {
     return {
       type: "system_admin",
       tool: "system_admin",
@@ -510,7 +511,7 @@ function matchSystemAdminFastPath(lower) {
   }
 
   if (
-    /^(?:مساحه\s+(?:بارت[يى]?شن\s+)?(?:سي|دي|c|d)|مساحه\s+(?:ال?هارد|ال?قرص)(?:\s+(?:سي|دي|c|d))?|disk\s*space)$/i.test(
+    /^(?:مساحه\s+(?:بارت[يى]?شن\s+)?(?:سي|دي|c|d)|مساحه\s+(?:ال?هارد|ال?قرص)(?:\s+(?:سي|دي|c|d))?(?:\s+(?:فاضي[هة]?|قد\s*ايه|كام|متاح[هة]?))*|disk\s*space)$/i.test(
       lower
     )
   ) {
@@ -527,17 +528,22 @@ function matchSystemAdminFastPath(lower) {
 
   // 6. Network Check (target IP/shorthand, all hosts, or internet check)
   const netTargetMatch = lower.match(
-    /^(?:اتشيك|شيك|افحص|بنج|ping)\s+(?:على\s+|علي\s+)?(\d{1,3}(?:\.\d{1,3}){1,3}(?::\d+)?)$/i
+    /^(?:اتشيك|شيك|افحص|بنج|ping)\s+(?:على\s+|علي\s+)?(\d{1,3}(?:[.\s]\d{1,3}){1,3}(?::\d+)?)$/i
   );
   if (netTargetMatch) {
+    let normalizedTarget = netTargetMatch[1].trim().replace(/\s+/g, ".");
+    const octets = normalizedTarget.split(".");
+    if (octets.length === 2) {
+      normalizedTarget = `150.200.${normalizedTarget}`;
+    }
     return {
       type: "system_admin",
       tool: "system_admin",
       action: "network_check",
-      args: { action: "network_check", target: netTargetMatch[1] },
+      args: { action: "network_check", target: normalizedTarget },
       requiresConfirmation: false,
       tokensUsed: 0,
-      reply: `جاري فحص ${netTargetMatch[1]}...`,
+      reply: `جاري فحص ${normalizedTarget}...`,
     };
   }
 
@@ -664,7 +670,7 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
   }
 
   // 1. Volume Up / Down / Exact / Mute / Output
-  if (["علي الصوت", "علي", "زود الصوت", "ارفع الصوت", "علي شويه", "علي الصوت شويه"].includes(lower)) {
+  if (["اعلي الصوت", "علي الصوت", "علي", "زود الصوت", "ارفع الصوت", "علي شويه", "علي الصوت شويه"].includes(lower)) {
     return {
       type: "mediaControl",
       tool: "mediaControl",
@@ -703,6 +709,16 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
       args: { action: "volume", mode: "mute" },
       tokensUsed: 0,
       reply: pickReply(["كتمتلك الصوت يا ريس.", "تمام يا هندسة، عملت ميوت."]),
+    };
+  }
+
+  if (/^(?:افتح الصوت|شغل الصوت|فك الكتم|الغي الكتم|رجع الصوت|شيل الكتم|فك الميوت|الغي الميوت|شيل الميوت|unmute)$/i.test(lower)) {
+    return {
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "volume", mode: "unmute" },
+      tokensUsed: 0,
+      reply: pickReply(["فتحتلك الصوت يا ريس.", "تمام يا هندسة، لغيت الكتم."]),
     };
   }
 
@@ -788,7 +804,7 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
   }
 
   // 4. Playback via mediaControl
-  if (["وقف الفيديو", "ايقاف مؤقت", "وقف", "شغل الفيديو", "كمل الفيديو", "كمل", "بوز", "ستوب", "pause", "play", "resume"].includes(lower)) {
+  if (["وقف الفيديو", "وقف الاغنيه", "وقف الاغنية", "وقف الأغنية", "وقف الموسيقى", "وقف الموسيقي", "ايقاف مؤقت", "وقف", "شغل الفيديو", "كمل الفيديو", "كمل", "بوز", "ستوب", "pause", "play", "resume"].includes(lower)) {
     return {
       type: "mediaControl",
       tool: "mediaControl",
@@ -815,6 +831,125 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
       tokensUsed: 0,
       reply: pickReply(["رجعتلك للفيديو اللي قبله يا ريس.", "تمام يا هندسة، رجعنا للسابق."]),
     };
+  }
+
+  // 5a. App Launcher (0 tokens) - placed after system_admin and mediaControl
+  if (["اقفل التاب", "اقفل تاب الكروم", "اقفل التابه", "اقفل تاب المتصفح", "close tab"].includes(lower)) {
+    return {
+      type: "appLauncher",
+      tool: "appLauncher",
+      args: { action: "close_browser_tab" },
+      tokensUsed: 0,
+      reply: "حالا يا ريس، قفلتلك التاب.",
+    };
+  }
+
+  if (["افتح يوتيوب", "شغل يوتيوب"].includes(lower)) {
+    return {
+      type: "appLauncher",
+      tool: "appLauncher",
+      args: { action: "open_url", url: "https://www.youtube.com" },
+      tokensUsed: 0,
+      reply: "فتحتلك يوتيوب يا ريس.",
+    };
+  }
+  if (["افتح جوجل", "افتح قوقل"].includes(lower)) {
+    return {
+      type: "appLauncher",
+      tool: "appLauncher",
+      args: { action: "open_url", url: "https://www.google.com" },
+      tokensUsed: 0,
+      reply: "فتحتلك جوجل يا ريس.",
+    };
+  }
+  if (["افتح جيت هب", "افتح جيتهاب", "افتح github"].includes(lower)) {
+    return {
+      type: "appLauncher",
+      tool: "appLauncher",
+      args: { action: "open_url", url: "https://github.com" },
+      tokensUsed: 0,
+      reply: "فتحتلك جيت هب يا ريس.",
+    };
+  }
+
+  const saveAliasMatch = lower.match(/^(?:احفظ|سجل)\s+اختصار\s+(.+?)\s+(?:على|الى|إلى)\s+(.+)$/i);
+  if (saveAliasMatch) {
+    const cleanAlias = saveAliasMatch[1].trim();
+    const cleanPath = saveAliasMatch[2].trim().replace(/^["']+|["']+$/g, '').trim();
+    return {
+      type: "appLauncher",
+      tool: "appLauncher",
+      args: {
+        action: "save_alias",
+        alias: cleanAlias,
+        target_path: cleanPath,
+      },
+      tokensUsed: 0,
+      reply: `تم حفظ الاختصار "${cleanAlias}" يا ريس.`,
+    };
+  }
+
+  const nameAliasMatch = lower.match(/^سمي\s+(.+?)\s+باسم\s+(.+)$/i);
+  if (nameAliasMatch) {
+    const cleanPath = nameAliasMatch[1].trim().replace(/^["']+|["']+$/g, '').trim();
+    const cleanAlias = nameAliasMatch[2].trim();
+    return {
+      type: "appLauncher",
+      tool: "appLauncher",
+      args: {
+        action: "save_alias",
+        alias: cleanAlias,
+        target_path: cleanPath,
+      },
+      tokensUsed: 0,
+      reply: `تم حفظ الاختصار "${cleanAlias}" يا ريس.`,
+    };
+  }
+
+  const killAppMatch = lower.match(/^(?:اقتل|اعمل كيل لـ?|كيل)\s+(.+)$/);
+  if (killAppMatch) {
+    const targetApp = killAppMatch[1].trim();
+    return {
+      type: "appLauncher",
+      tool: "appLauncher",
+      args: { action: "close_app", app: targetApp, mode: "kill" },
+      tokensUsed: 0,
+      reply: `تم إنهاء ${targetApp} إجبارياً.`,
+    };
+  }
+
+  const closeAppMatch = lower.match(/^(?:اقفل|اغلق|قفل)\s+(.+)$/);
+  if (closeAppMatch) {
+    const targetApp = closeAppMatch[1].trim();
+    if (
+      !/(الجهاز|الكمبيوتر|الشاشه|الصوت|التاب|التابه|تاب|الجلسه)/.test(targetApp) &&
+      hasConfirmedAppMatch(targetApp)
+    ) {
+      return {
+        type: "appLauncher",
+        tool: "appLauncher",
+        args: { action: "close_app", app: targetApp, mode: "graceful" },
+        tokensUsed: 0,
+        reply: `تم إغلاق ${targetApp}.`,
+      };
+    }
+  }
+
+  const openAppMatch = lower.match(/^(?:افتح|شغل)\s+(.+)$/);
+  if (openAppMatch) {
+    const targetApp = openAppMatch[1].trim();
+    if (
+      !/(الصوت|الميديا|الشاشه|يوتيوب|فيديو|اغنيه|قران|موسيقي|الموسيقي|الاغنيه)/.test(targetApp) &&
+      hasConfirmedAppMatch(targetApp)
+    ) {
+      return {
+        type: "appLauncher",
+        tool: "appLauncher",
+        args: { action: "open_app", app: targetApp },
+        tokensUsed: 0,
+        reply: `حالا يا ريس، فتحتلك ${targetApp}.`,
+      };
+    }
   }
 
   // 5b. Local Time / Clock (0 tokens)

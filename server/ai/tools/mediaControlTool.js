@@ -1,7 +1,68 @@
 import { tool } from 'ai';
 import { z } from 'zod';
-import { exec } from 'child_process';
+import { exec, execFile } from 'child_process';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { buildToolResult } from '../utils/windowsShell.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const VOLUME_EXE_PATH = path.resolve(__dirname, '../../bin/volume.exe');
+const VOLUME_CS_PATH = path.resolve(__dirname, '../../bin/volume.cs');
+
+let volumeBuildPromise = null;
+
+async function ensureVolumeExe() {
+  if (fs.existsSync(VOLUME_EXE_PATH)) return VOLUME_EXE_PATH;
+  if (volumeBuildPromise) return volumeBuildPromise;
+
+  volumeBuildPromise = (async () => {
+    const cscCandidates = [
+      'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe',
+      'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe',
+    ];
+    const cscPath = cscCandidates.find((p) => fs.existsSync(p));
+    if (!cscPath || !fs.existsSync(VOLUME_CS_PATH)) {
+      throw new Error('csc.exe or volume.cs not found');
+    }
+    await new Promise((resolve, reject) => {
+      execFile(
+        cscPath,
+        ['/nologo', '/optimize', `/out:${VOLUME_EXE_PATH}`, VOLUME_CS_PATH],
+        { timeout: 15000 },
+        (err, _stdout, stderr) => {
+          if (err) reject(new Error(stderr || err.message));
+          else resolve();
+        }
+      );
+    });
+    return VOLUME_EXE_PATH;
+  })();
+
+  try {
+    return await volumeBuildPromise;
+  } finally {
+    volumeBuildPromise = null;
+  }
+}
+
+async function runVolumeExe(args, timeout = 3000) {
+  try {
+    const exePath = await ensureVolumeExe();
+    return await new Promise((resolve) => {
+      execFile(exePath, args, { timeout }, (err, stdout, stderr) => {
+        resolve({
+          err,
+          stdout: String(stdout || '').trim(),
+          stderr: String(stderr || '').trim(),
+        });
+      });
+    });
+  } catch (err) {
+    return { err, stdout: '', stderr: err.message };
+  }
+}
 
 function runPs(psScript, timeout = 8000) {
   return new Promise((resolve) => {
@@ -139,9 +200,9 @@ Write-Output "DEVICES:$joined"
     });
   }
 
-  let actionCode = '';
+  let exeArgs = [];
   if (mode === 'get') {
-    actionCode = '';
+    exeArgs = ['get'];
   } else if (mode === 'set') {
     if (percent == null || Number.isNaN(Number(percent))) {
       return buildToolResult({
@@ -155,34 +216,18 @@ Write-Output "DEVICES:$joined"
       });
     }
     const clamped = Math.max(0, Math.min(100, Math.round(Number(percent))));
-    actionCode = `[AudioHelper]::SetVolume([float](${clamped / 100}));`;
+    exeArgs = ['set', String(clamped)];
   } else if (mode === 'up') {
-    actionCode = `
-$cur = [AudioHelper]::GetVolume();
-$next = [Math]::Min(1.0, $cur + 0.1);
-[AudioHelper]::SetVolume([float]$next);
-`;
+    exeArgs = ['up'];
   } else if (mode === 'down') {
-    actionCode = `
-$cur = [AudioHelper]::GetVolume();
-$next = [Math]::Max(0.0, $cur - 0.1);
-[AudioHelper]::SetVolume([float]$next);
-`;
+    exeArgs = ['down'];
   } else if (mode === 'mute') {
-    actionCode = `[AudioHelper]::SetMute($true);`;
+    exeArgs = ['mute'];
   } else if (mode === 'unmute') {
-    actionCode = `[AudioHelper]::SetMute($false);`;
+    exeArgs = ['unmute'];
   }
 
-  const ps = `
-${AUDIO_COM_HEADER}
-${actionCode}
-$afterVol = [AudioHelper]::GetVolume();
-$afterMute = [AudioHelper]::GetMute();
-$pct = [Math]::Round($afterVol * 100);
-Write-Output "VOL:$pct|MUTE:$afterMute"
-`;
-  const { err, stdout } = await runPs(ps, 8000);
+  const { err, stdout } = await runVolumeExe(exeArgs, 3000);
   const match = stdout.match(/VOL:(\d+)\|MUTE:(True|False)/i);
   if (err && !match) {
     return buildToolResult({
@@ -198,6 +243,20 @@ Write-Output "VOL:$pct|MUTE:$afterMute"
 
   const actualPercent = match ? Number(match[1]) : null;
   const muted = match ? match[2].toLowerCase() === 'true' : null;
+
+  if (mode === 'unmute' && muted !== false) {
+    return buildToolResult({
+      success: false,
+      verified: false,
+      state: 'failed',
+      action: 'volume',
+      mode,
+      percent: actualPercent,
+      muted,
+      message: 'تعذر إلغاء كتم الصوت؛ الجهاز لا يزال مكتوماً.',
+      error: { code: 'UNMUTE_VERIFY_FAILED', reason: `GetMute() returned ${muted}` },
+    });
+  }
 
   let msg = `الصوت الحالي: ${actualPercent}%${muted ? ' (مكتوم)' : ''}.`;
   if (mode === 'mute') msg = `تم كتم الصوت (النسبة الحالية: ${actualPercent}%).`;

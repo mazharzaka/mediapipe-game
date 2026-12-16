@@ -94,6 +94,12 @@ export function getDb() {
       reply_text TEXT DEFAULT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS app_aliases (
+      alias TEXT PRIMARY KEY,
+      target_path TEXT NOT NULL,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS file_index (
       path TEXT PRIMARY KEY,
       name TEXT NOT NULL,

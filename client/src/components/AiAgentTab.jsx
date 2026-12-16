@@ -95,6 +95,71 @@ export default function AiAgentTab() {
   const [speechSupported, setSpeechSupported] = useState(true);
 
   const recognitionRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const audioChunksRef = useRef([]);
+  const audioUnlockedRef = useRef(false);
+  const sharedAudioCtxRef = useRef(null);
+  const [micLevel, setMicLevel] = useState(0);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+
+  const unlockAudio = useCallback(() => {
+    if (audioUnlockedRef.current || typeof window === "undefined") return;
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtx) {
+        if (!sharedAudioCtxRef.current) {
+          sharedAudioCtxRef.current = new AudioCtx();
+        }
+        if (sharedAudioCtxRef.current.state === "suspended") {
+          sharedAudioCtxRef.current.resume().catch(() => {});
+        }
+        const buffer = sharedAudioCtxRef.current.createBuffer(1, 1, 22050);
+        const source = sharedAudioCtxRef.current.createBufferSource();
+        source.buffer = buffer;
+        source.connect(sharedAudioCtxRef.current.destination);
+        source.start(0);
+      }
+      audioUnlockedRef.current = true;
+    } catch (_) {}
+  }, []);
+
+  useEffect(() => {
+    const onFirstGesture = () => unlockAudio();
+    window.addEventListener("pointerdown", onFirstGesture, { once: true, passive: true });
+    window.addEventListener("keydown", onFirstGesture, { once: true, passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", onFirstGesture);
+      window.removeEventListener("keydown", onFirstGesture);
+    };
+  }, [unlockAudio]);
+
+  const transcribeAudioBlob = useCallback(async (blob) => {
+    if (!blob || blob.size === 0) return "";
+    setIsTranscribing(true);
+    try {
+      const base64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const result = String(reader.result || "");
+          resolve(result.includes(",") ? result.split(",")[1] : result);
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+      const res = await fetch("/api/zaza/transcribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ audioBase64: base64, mimeType: blob.type || "audio/webm" }),
+      });
+      if (!res.ok) return "";
+      const data = await res.json();
+      return (data?.text || "").trim();
+    } catch (_) {
+      return "";
+    } finally {
+      setIsTranscribing(false);
+    }
+  }, []);
   const isListeningRef = useRef(false);
   const isZakaModeRef = useRef(false);
   const zakaPhaseRef = useRef("off");

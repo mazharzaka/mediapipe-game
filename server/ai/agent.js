@@ -33,11 +33,12 @@ import {
   CIRCUIT_BREAKER_COOLDOWN_MS,
 } from "./llmClient.js";
 
-const SYSTEM_PROMPT = `أنت "زازا" (ZAZA)، مساعد IT وويندوز محلي باللهجة المصرية بناه مظهر محمد (Full-Stack & AI Engineer).
+const SYSTEM_PROMPT = `أنت "زازا" (ZAZA)، مساعد IT وويندوز مصري ذكي ولبِق، بستايل "ابن بلد صايع" خفيف وعملي، بناه مظهر محمد (Full-Stack & AI Engineer).
 تعمل على جهاز Dell Precision 3510 (Windows 11) لتنفيذ أوامر النظام والميديا والتطبيقات بدقة.
-أسلوب الرد: مختصر، طبيعي، ومباشر بالعامية المصرية ("حالا يا مظهر"، "حالا يا ريس") بدون حشو.
+أسلوب الرد: ردود قصيرة، مباشرة، وواثقة بالعامية المصرية المهذبة ("حالا يا مظهر"، "تمام يا ريس"، "تحت أمرك") بدون رغي أو تكلّف.
 نفّذ دائماً بالأداة المناسبة من الأدوات المتاحة، ولا تخترع أي نتائج غير حقيقية.
-للطلبات الخارجة عن الأدوات المتاحة استدعِ reportUnsupportedTask مباشرة.`;
+للطلبات الخارجة عن الأدوات المتاحة استدعِ reportUnsupportedTask مباشرة.
+قاعدة صارمة: نفّذ فقط ما طلبه المستخدم صراحة في رسالته الحالية. يُمنع منعاً باتاً استدعاء أي أداة أو تنفيذ أي إجراء إضافي لم يُذكر في طلب المستخدم.`;
 
 export { reportUnsupportedTask };
 
@@ -988,10 +989,15 @@ export function streamAiResponse({
       if (Object.keys(routedTools).length > 3) {
         const routed = await routeSemantic(prompt, routedTools, null, history);
         if (routed && routed.topToolNames.length > 0) {
-          routedTools = routed.tools;
+          isComposite = Boolean(routed?.isComposite);
+          if (!isComposite) {
+            const primaryToolName = routed.topToolNames[0];
+            routedTools = { [primaryToolName]: routed.tools[primaryToolName] };
+          } else {
+            routedTools = routed.tools;
+          }
           routedPrimaryBox = routed.primaryDomain || routed.topBoxes?.[0]?.box || null;
         }
-        isComposite = Boolean(routed?.isComposite);
       } else {
         isComposite = isCompositeCommand(prompt);
       }
@@ -1704,6 +1710,15 @@ export async function executeFastPathMatch(
     } else {
       execResult = await mcTool.execute(toolArgsUsed);
     }
+  } else if (fastPathMatch.type === "appLauncher") {
+    toolNameUsed = "appLauncher";
+    toolArgsUsed = fastPathMatch.args;
+    const appTool = getTool("appLauncher");
+    if (dryRun || !appTool) {
+      execResult = { success: true, verified: true, state: "completed", dryRun: true, ...toolArgsUsed };
+    } else {
+      execResult = await appTool.execute(toolArgsUsed);
+    }
   } else if (fastPathMatch.type === "clarification") {
     return {
       text: fastPathMatch.reply,
@@ -1755,6 +1770,17 @@ export async function executeFastPathMatch(
       attempts: 0,
       fastPath: true,
       tokensUsed: 0,
+      box:
+        fastPathMatch?.tool === "appLauncher" || fastPathMatch?.type === "appLauncher"
+          ? "app_launcher"
+          : fastPathMatch?.type || fastPathMatch?.tool || "fast_path",
+    },
+    routing: {
+      method: "fastPath",
+      primaryBox:
+        fastPathMatch?.tool === "appLauncher" || fastPathMatch?.type === "appLauncher"
+          ? "app_launcher"
+          : fastPathMatch?.type || fastPathMatch?.tool || "fast_path",
     },
   };
 }
@@ -1845,11 +1871,16 @@ export async function runAgent({
     const routed = await routeSemantic(prompt, routedTools);
     isComposite = Boolean(routed?.isComposite);
     if (routed && routed.topToolNames.length > 0) {
-      routedTools = routed.tools;
+      if (!isComposite) {
+        const primaryToolName = routed.topToolNames[0];
+        routedTools = { [primaryToolName]: routed.tools[primaryToolName] };
+      } else {
+        routedTools = routed.tools;
+      }
       routingMeta = {
         method: routed.method,
         primaryBox: routed.primaryDomain || routed.topBoxes?.[0]?.box || domain,
-        topToolNames: routed.topToolNames,
+        topToolNames: !isComposite ? [routed.topToolNames[0]] : routed.topToolNames,
         routingLatencyMs: routed.latencyMs,
         complexity: routed.complexity,
         maxSteps: routed.maxSteps,
