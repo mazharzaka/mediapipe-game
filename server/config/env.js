@@ -11,7 +11,7 @@ dotenv.config({ path: serverEnvPath });
 dotenv.config();
 
 export const env = {
-  PORT: parseInt(process.env.PORT || "3000", 10),
+  PORT: parseInt(process.env.PORT || "5173", 10),
   CORS_ORIGIN: process.env.CORS_ORIGIN || "*",
   GOOGLE_GENERATIVE_AI_API_KEY: (
     process.env.GOOGLE_GENERATIVE_AI_API_KEY ||
