@@ -277,6 +277,7 @@ export function setupSocketHandler(io) {
 
     // --- 4. AI Agent OS Assistant Events ---
     socket.on("ai_command", async (payload) => {
+      const commandStartTime = Date.now();
       const prompt =
         typeof payload === "string"
           ? payload
@@ -287,6 +288,7 @@ export function setupSocketHandler(io) {
 
       if (!prompt || !prompt.trim()) {
         socket.emit("ai_stream_done", {
+          latencyMs: Date.now() - commandStartTime,
           text: "لم يتم إرسال أي نص.",
           executedTools: [],
           ...makeZeroUsagePayload(),
@@ -317,7 +319,7 @@ export function setupSocketHandler(io) {
                   ? "file_office"
                   : fastPathMatch.type === "app" || fastPathMatch.type === "executable" || fastPathMatch.type === "close_active"
                     ? "system_cli"
-                    : "youtube";
+                    : "media_control";
 
         socket.emit("ai_route_info", {
           rawText: prompt,
@@ -339,6 +341,7 @@ export function setupSocketHandler(io) {
             addMessage(socket.id, "assistant", noBrowserReply);
             socket.emit("ai_stream_chunk", { chunk: noBrowserReply, fullText: noBrowserReply });
             socket.emit("ai_stream_done", {
+          latencyMs: Date.now() - commandStartTime,
               text: noBrowserReply,
               model: "local-fast-path",
               executedTools: [],
@@ -405,6 +408,7 @@ export function setupSocketHandler(io) {
         });
 
         socket.emit("ai_stream_done", {
+          latencyMs: Date.now() - commandStartTime,
           text: replyText,
           model: "local-fast-path",
           executedTools: executedToolEntry ? [executedToolEntry] : [],
@@ -433,6 +437,7 @@ export function setupSocketHandler(io) {
         });
         socket.emit("ai_stream_chunk", { chunk: warning, fullText: warning });
         socket.emit("ai_stream_done", {
+          latencyMs: Date.now() - commandStartTime,
           text: warning,
           executedTools: [],
           isConfigMissing: true,
@@ -511,6 +516,7 @@ export function setupSocketHandler(io) {
             toolCompleted: executedToolEntry,
           });
           socket.emit("ai_stream_done", {
+          latencyMs: Date.now() - commandStartTime,
             text: replyText,
             model: "router-direct-call",
             executedTools: [executedToolEntry],
@@ -582,6 +588,7 @@ export function setupSocketHandler(io) {
         });
 
         socket.emit("ai_stream_done", {
+          latencyMs: Date.now() - commandStartTime,
           text: `⚠️ الأمر المطلوب ("${effectiveText}") حساس وقد يؤثر على تشغيل النظام. يرجى الضغط على زر التأكيد أدناه للمتابعة.`,
           executedTools: [],
           requiresConfirmation: true,
@@ -639,6 +646,7 @@ export function setupSocketHandler(io) {
               : `[تنبيه]: ${classified.userMessage}`,
           });
           socket.emit("ai_stream_done", {
+          latencyMs: Date.now() - commandStartTime,
             text: fullText ? `${fullText}\n[تنبيه]: ${classified.userMessage}` : `[تنبيه]: ${classified.userMessage}`,
             executedTools,
             error: classified.userMessage,
@@ -724,6 +732,7 @@ export function setupSocketHandler(io) {
             } catch (_) { }
             console.warn(`[AI Stream] Error after executing ${executedTools.length} tool(s). Returning executed tool result without fallback re-execution.`);
             socket.emit("ai_stream_done", {
+          latencyMs: Date.now() - commandStartTime,
               text: fullText || directReply || lastToolMsg || "تم تنفيذ الأداة بنجاح.",
               model: currentModel,
               executedTools,
@@ -846,20 +855,11 @@ export function setupSocketHandler(io) {
               usagePayload = buildUsagePayload(usage);
             } catch (_) { }
 
-            let audioBase64 = null;
-            if (fullText) {
-              try {
-                const audioBuffer = await synthesizeEgyptianSpeech(fullText, "ar-EG-SalmaNeural");
-                audioBase64 = audioBuffer.toString("base64");
-              } catch (ttsErr) {
-                console.error("[TTS Socket Error]:", ttsErr?.message || ttsErr);
-              }
-            }
-
             streamSucceeded = true;
             socket.emit("ai_stream_done", {
+          latencyMs: Date.now() - commandStartTime,
               text: fullText || "",
-              audioBase64,
+              audioBase64: null,
               model: currentModel,
               executedTools,
               pendingAction,
@@ -872,6 +872,23 @@ export function setupSocketHandler(io) {
                 tokens: usagePayload.tokens,
               },
             });
+
+            if (fullText) {
+              (async () => {
+                try {
+                  const audioBuffer = await synthesizeEgyptianSpeech(fullText, "ar-EG-ShakirNeural");
+                  socket.emit("ai_tts_audio", {
+                    audioBase64: audioBuffer.toString("base64"),
+                  });
+                } catch (ttsErr) {
+                  console.error("[TTS Socket Error]:", ttsErr?.message || ttsErr);
+                  socket.emit("ai_tts_fallback", {
+                    text: fullText,
+                    error: ttsErr?.message || "TTS failed",
+                  });
+                }
+              })();
+            }
             break;
           }
         } catch (err) {
@@ -882,6 +899,7 @@ export function setupSocketHandler(io) {
             const usagePayload = makeZeroUsagePayload();
             console.warn(`[AI Stream Catch] Error after executing ${executedTools.length} tool(s). Returning executed tool result without fallback re-execution.`);
             socket.emit("ai_stream_done", {
+          latencyMs: Date.now() - commandStartTime,
               text: fullText || directReply || lastToolMsg || "تم تنفيذ الأداة بنجاح.",
               model: currentModel,
               executedTools,
@@ -1048,6 +1066,7 @@ export function setupSocketHandler(io) {
           } catch (_) { }
 
           socket.emit("ai_stream_done", {
+          latencyMs: Date.now() - commandStartTime,
             text: fullText || lastToolResult?.message || "تمت معالجة الطلب.",
             model: pending.targetModel || "gemini-3.1-flash-lite",
             executedTools,
@@ -1084,6 +1103,7 @@ export function setupSocketHandler(io) {
             message: execResult?.message || "تم التنفيذ والتحقق بنجاح.",
           });
           socket.emit("ai_stream_done", {
+          latencyMs: Date.now() - commandStartTime,
             text: `تم التأكيد وتنفيذ الإجراء (${realAction}) بنجاح: ${execResult?.message || ""}`,
             executedTools: [
               {

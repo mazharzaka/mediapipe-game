@@ -44,16 +44,41 @@ export async function synthesizeEgyptianSpeech(rawText, voice = DEFAULT_VOICE) {
     return cached;
   }
 
-  const communicate = new Communicate(cleaned, {
-    voice,
-    connectionTimeout: 4000,
+  const TTS_HARD_TIMEOUT_MS = 3500;
+  const controller = new AbortController();
+  let timeoutId;
+
+  const synthesisPromise = (async () => {
+    const communicate = new Communicate(cleaned, {
+      voice,
+      connectionTimeout: TTS_HARD_TIMEOUT_MS,
+      signal: controller.signal,
+    });
+
+    const chunks = [];
+    for await (const chunk of communicate.stream()) {
+      if (controller.signal.aborted) {
+        throw new Error("TTS synthesis aborted due to hard timeout");
+      }
+      if (chunk.type === "audio" && chunk.data) {
+        chunks.push(Buffer.isBuffer(chunk.data) ? chunk.data : Buffer.from(chunk.data));
+      }
+    }
+    return chunks;
+  })();
+
+  const timeoutPromise = new Promise((_, reject) => {
+    timeoutId = setTimeout(() => {
+      controller.abort();
+      reject(new Error(`Edge TTS hard timeout after ${TTS_HARD_TIMEOUT_MS}ms`));
+    }, TTS_HARD_TIMEOUT_MS);
   });
 
-  const chunks = [];
-  for await (const chunk of communicate.stream()) {
-    if (chunk.type === "audio" && chunk.data) {
-      chunks.push(Buffer.isBuffer(chunk.data) ? chunk.data : Buffer.from(chunk.data));
-    }
+  let chunks;
+  try {
+    chunks = await Promise.race([synthesisPromise, timeoutPromise]);
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   const buffer = Buffer.concat(chunks);

@@ -8,7 +8,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export const DEFAULT_DB_PATH = path.resolve(__dirname, "../data/zaza.db");
-export const SLIDING_WINDOW_LIMIT = 6;
+export const SLIDING_WINDOW_LIMIT = 2;
 export const COMPACTION_THRESHOLD = 10;
 
 let dbInstance = null;
