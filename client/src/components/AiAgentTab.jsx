@@ -64,7 +64,7 @@ function normalizeArabicSpeech(text) {
 const ZAKA_AUTO_DISARM_MS = 10 * 60 * 1000;
 // 6-second awake window after saying "ظاظا" alone before returning to standby
 const ZAKA_AWAKE_WINDOW_MS = 6000;
-// 1500ms (1.5s) Balanced Silence Commit Delay so user is not cut off mid-sentence
+// 2500ms (2.5s) Balanced Silence Commit Delay so user is not cut off mid-sentence
 const SILENCE_DEBOUNCE_MS = 2500;
 // 250ms safe cooldown after abort()/TTS end before starting a fresh SpeechRecognition session
 const RECOGNITION_RESTART_DELAY_MS = 250;
@@ -456,6 +456,19 @@ const speakEgyptian = useCallback(
   );
   speakEgyptianRef.current = speakEgyptian;
 
+  const pendingTtsTextRef = useRef("");
+  const ttsFallbackTimerRef = useRef(null);
+
+  // Watchdog: prevent isStreaming from staying true forever if server/socket hangs
+  useEffect(() => {
+    if (!isStreaming) return;
+    const watchdogId = setTimeout(() => {
+      console.warn("[Watchdog] isStreaming exceeded 15000ms without ai_stream_done/ai_error. Resetting.");
+      setIsStreaming(false);
+    }, 15000);
+    return () => clearTimeout(watchdogId);
+  }, [isStreaming]);
+
   useEffect(() => {
     const handleChunk = (data) => {
       setIsStreaming(true);
@@ -487,17 +500,30 @@ const speakEgyptian = useCallback(
                   ? data.usage.total_tokens
                   : 0;
 
+        const resolvedLatencyMs =
+          typeof data?.latencyMs === "number"
+            ? data.latencyMs
+            : typeof data?.debugTrace?.latencyMs === "number"
+              ? data.debugTrace.latencyMs
+              : null;
+
+        const rawDomain = data?.debugTrace?.domain || currentRouteInfo?.domain || "chat";
+        const normalizedDomain = rawDomain === "youtube" ? "media_control" : rawDomain;
+
         const trace = data?.debugTrace
           ? {
               ...data.debugTrace,
+              domain: normalizedDomain,
               tokens: resolvedTokens,
+              latencyMs: resolvedLatencyMs,
             }
           : {
               heardText: currentRouteInfo?.rawText || "",
               cleanText: currentRouteInfo?.cleanText || "",
-              domain: currentRouteInfo?.domain || "chat",
+              domain: normalizedDomain,
               model: data?.model || currentRouteInfo?.targetModel || "gemini-3.1-flash-lite",
               tokens: resolvedTokens,
+              latencyMs: resolvedLatencyMs,
             };
         setMessages((prev) => [
           ...prev,
@@ -510,14 +536,31 @@ const speakEgyptian = useCallback(
           },
         ]);
         if (finalText && !data?.error && !data?.requiresConfirmation) {
-          speakEgyptian(finalText, data?.audioBase64 || null);
+          if (data?.audioBase64) {
+            speakEgyptian(finalText, data.audioBase64);
+          } else {
+            pendingTtsTextRef.current = finalText;
+            if (ttsFallbackTimerRef.current) clearTimeout(ttsFallbackTimerRef.current);
+            ttsFallbackTimerRef.current = setTimeout(() => {
+              ttsFallbackTimerRef.current = null;
+              if (pendingTtsTextRef.current) {
+                const textToSpeak = pendingTtsTextRef.current;
+                pendingTtsTextRef.current = "";
+                if (isZakaModeRef.current) {
+                  speakReplyRef.current?.(textToSpeak, { resumePhase: "standby", audioBase64: null });
+                } else {
+                  speakEgyptian(textToSpeak, null);
+                }
+              }
+            }, 4000);
+          }
         }
       }
 
-      if (finalText && isZakaModeRef.current && !data?.error && !data?.requiresConfirmation) {
+      if (finalText && isZakaModeRef.current && !data?.error && !data?.requiresConfirmation && data?.audioBase64) {
         speakReplyRef.current?.(finalText, {
           resumePhase: "standby",
-          audioBase64: data?.audioBase64 || null,
+          audioBase64: data.audioBase64,
         });
       }
 
@@ -602,18 +645,68 @@ const speakEgyptian = useCallback(
       }
     };
 
+    const handleTtsAudio = (data) => {
+      if (ttsFallbackTimerRef.current) {
+        clearTimeout(ttsFallbackTimerRef.current);
+        ttsFallbackTimerRef.current = null;
+      }
+      const textToSpeak = pendingTtsTextRef.current || "";
+      pendingTtsTextRef.current = "";
+      if (!data?.audioBase64) return;
+      try {
+        unlockAudio?.();
+      } catch (_) {}
+      if (isZakaModeRef.current) {
+        speakReplyRef.current?.(textToSpeak, {
+          resumePhase: "standby",
+          audioBase64: data.audioBase64,
+        });
+      } else {
+        speakEgyptian(textToSpeak, data.audioBase64);
+      }
+    };
+
+    const handleTtsFallback = (data) => {
+      if (ttsFallbackTimerRef.current) {
+        clearTimeout(ttsFallbackTimerRef.current);
+        ttsFallbackTimerRef.current = null;
+      }
+      const textToSpeak = data?.text || pendingTtsTextRef.current || "";
+      pendingTtsTextRef.current = "";
+      if (!textToSpeak) return;
+      if (isZakaModeRef.current) {
+        speakReplyRef.current?.(textToSpeak, { resumePhase: "standby", audioBase64: null });
+      } else {
+        speakEgyptian(textToSpeak, null);
+      }
+    };
+
+    const handleDisconnect = () => {
+      setIsStreaming(false);
+    };
+
     socket.on("ai_stream_chunk", handleChunk);
     socket.on("ai_stream_done", handleDone);
     socket.on("ai_error", handleAiError);
+    socket.on("ai_tts_audio", handleTtsAudio);
+    socket.on("ai_tts_fallback", handleTtsFallback);
+    socket.on("disconnect", handleDisconnect);
     socket.on("ai_action_confirmed", handleActionConfirmed);
     socket.on("ai_action_cancelled", handleActionCancelled);
     socket.on("ai_confirmation_required", handleConfirmationRequired);
     socket.on("ai_route_info", handleRouteInfo);
 
     return () => {
+      if (ttsFallbackTimerRef.current) {
+        clearTimeout(ttsFallbackTimerRef.current);
+        ttsFallbackTimerRef.current = null;
+      }
       socket.off("ai_stream_chunk", handleChunk);
       socket.off("ai_stream_done", handleDone);
       socket.off("ai_error", handleAiError);
+      socket.off("ai_tts_audio", handleTtsAudio);
+      socket.off("ai_tts_fallback", handleTtsFallback);
+      socket.off("disconnect", handleDisconnect);
       socket.off("ai_action_confirmed", handleActionConfirmed);
       socket.off("ai_action_cancelled", handleActionCancelled);
       socket.off("ai_confirmation_required", handleConfirmationRequired);
@@ -1170,7 +1263,7 @@ const speakEgyptian = useCallback(
           setInputText(liveCombinedText);
         }
 
-        // Reset Smart Silence Debounce (2000ms)
+        // Reset Smart Silence Debounce (2500ms) — auto-send only in Zaka / hands-free mode
         clearSilenceTimer();
         silenceTimerRef.current = setTimeout(() => {
           silenceTimerRef.current = null;
@@ -1184,18 +1277,21 @@ const speakEgyptian = useCallback(
             .trim();
 
           if (completeSentence) {
-            isSilenceCompletedRef.current = true;
-            isUserStoppedRef.current = true;
-            isListeningRef.current = false;
-            setIsListening(false);
+            setInputText(completeSentence);
+            if (isZakaModeRef.current) {
+              isSilenceCompletedRef.current = true;
+              isUserStoppedRef.current = true;
+              isListeningRef.current = false;
+              setIsListening(false);
 
-            try {
-              recognition.stop();
-            } catch (_) {}
+              try {
+                recognition.stop();
+              } catch (_) {}
 
-            finalTranscriptRef.current = "";
-            latestInterimRef.current = "";
-            sendMessageRef.current?.(completeSentence);
+              finalTranscriptRef.current = "";
+              latestInterimRef.current = "";
+              sendMessageRef.current?.(completeSentence);
+            }
           }
         }, SILENCE_DEBOUNCE_MS);
       };
@@ -2011,7 +2107,11 @@ const speakEgyptian = useCallback(
               >
                 <span className="px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-200 max-w-full truncate">
                   [🎙️ {msg.debugTrace.heardText || "—"} ◄ 📦 {msg.debugTrace.domain || "chat"} ◄ 🤖{" "}
-                  {msg.debugTrace.model || "—"} ◄ 🪙 {msg.debugTrace.tokens ?? 0} توكن]
+                  {msg.debugTrace.model || "—"} ◄ 🪙 {msg.debugTrace.tokens ?? 0} توكن
+                  {typeof msg.debugTrace.latencyMs === "number"
+                    ? ` ◄ ⏱ ${msg.debugTrace.latencyMs} مللي ثانية (${(msg.debugTrace.latencyMs / 1000).toFixed(1)} ث)`
+                    : ""}
+                  ]
                 </span>
               </div>
             )}

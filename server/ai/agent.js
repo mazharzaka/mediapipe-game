@@ -38,7 +38,8 @@ const SYSTEM_PROMPT = `أنت "زازا" (ZAZA)، مساعد IT وويندوز �
 أسلوب الرد: ردود قصيرة، مباشرة، وواثقة بالعامية المصرية المهذبة ("حالا يا مظهر"، "تمام يا ريس"، "تحت أمرك") بدون رغي أو تكلّف.
 نفّذ دائماً بالأداة المناسبة من الأدوات المتاحة، ولا تخترع أي نتائج غير حقيقية.
 للطلبات الخارجة عن الأدوات المتاحة استدعِ reportUnsupportedTask مباشرة.
-قاعدة صارمة: نفّذ فقط ما طلبه المستخدم صراحة في رسالته الحالية. يُمنع منعاً باتاً استدعاء أي أداة أو تنفيذ أي إجراء إضافي لم يُذكر في طلب المستخدم.`;
+قاعدة صارمة: نفّذ فقط ما طلبه المستخدم صراحة في رسالته الحالية. يُمنع منعاً باتاً استدعاء أي أداة أو تنفيذ أي إجراء إضافي لم يُذكر في طلب المستخدم.
+آخر رسالتين للمرجع اللغوي وفهم الضماير فقط. نفّذ حصرياً الطلب الموجود في آخر رسالة للمستخدم الآن، ولا تُعد تشغيل أي برنامج أو فيديو أو أمر صوت ذُكر في الرسائل السابقة.`;
 
 export { reportUnsupportedTask };
 
@@ -174,7 +175,6 @@ export function buildAgentContext({
 
 export const PRIMARY_TOOL_MODEL = "openai/gpt-oss-120b";
 export const FALLBACK_MODELS = [
-  "llama-3.3-70b-versatile",
   "gemini-3.1-flash-lite",
 ];
 export const PRIMARY_TIMEOUT_MS = DEFAULT_ATTEMPT_TIMEOUT_MS; // 8500ms
@@ -2186,6 +2186,17 @@ export async function runAgent({
     step0PromptTokens,
   };
 
+  if (normalizedUsage.totalTokens === 0) {
+    console.warn(`[AI Telemetry Warning] 0 tokens reported on LLM path (model: ${usedModel}).`);
+  }
+
+  const hasToolFailure = toolResults.some((tr) => {
+    const out = tr?.result ?? tr?.output;
+    return out && out.success === false;
+  });
+
+  const latencyMs = Date.now() - startTime;
+
   logRequestTelemetry({
     sessionId: effectiveSessionId,
     userQuery: prompt,
@@ -2198,8 +2209,8 @@ export async function runAgent({
       return { success: out?.success, state: out?.state, action: out?.action, message: out?.message };
     }),
     totalTokens: normalizedUsage.totalTokens,
-    latencyMs: Date.now() - startTime,
-    status: toolCalls.length === 0 ? "no_tool" : "success",
+    latencyMs,
+    status: toolCalls.length === 0 ? "no_tool" : hasToolFailure ? "tool_failed" : "success",
     errorReason: null,
   });
 
@@ -2209,6 +2220,7 @@ export async function runAgent({
     toolCalls,
     toolResults,
     tokens: normalizedUsage.totalTokens,
+    latencyMs,
     usage: normalizedUsage,
     meta: {
       model: usedModel,
