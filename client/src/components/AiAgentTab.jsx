@@ -160,6 +160,126 @@ export default function AiAgentTab() {
       setIsTranscribing(false);
     }
   }, []);
+  const [isManualRecording, setIsManualRecording] = useState(false);
+  const [manualRecordSeconds, setManualRecordSeconds] = useState(0);
+  const manualStopModeRef = useRef("review");
+  const manualStreamRef = useRef(null);
+  const manualRecordTimerRef = useRef(null);
+
+  const MAX_MANUAL_RECORD_SECONDS = 120;
+
+  const formatRecordTime = (secs) => {
+    const m = String(Math.floor(secs / 60)).padStart(2, "0");
+    const s = String(secs % 60).padStart(2, "0");
+    return `${m}:${s}`;
+  };
+
+  const clearManualRecordTimer = () => {
+    if (manualRecordTimerRef.current) {
+      clearInterval(manualRecordTimerRef.current);
+      manualRecordTimerRef.current = null;
+    }
+  };
+
+  const releaseManualStream = () => {
+    clearManualRecordTimer();
+    try {
+      manualStreamRef.current?.getTracks().forEach((t) => t.stop());
+    } catch (_) {}
+    manualStreamRef.current = null;
+  };
+
+  // Manual mic: MediaRecorder -> /api/zaza/transcribe (Groq Whisper). No auto-send on silence.
+  const startManualRecording = async () => {
+    if (isManualRecording || isTranscribing) return;
+    setSpeechError("");
+    const insecureMsg = getInsecureOriginWarning();
+    if (insecureMsg) {
+      setSpeechError(insecureMsg);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setSpeechError("المتصفح لا يدعم تسجيل الصوت (MediaRecorder).");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      manualStreamRef.current = stream;
+      const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"].find(
+        (m) => MediaRecorder.isTypeSupported?.(m),
+      );
+      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data);
+      };
+      recorder.onstop = async () => {
+        const mode = manualStopModeRef.current;
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || mime || "audio/webm" });
+        audioChunksRef.current = [];
+        mediaRecorderRef.current = null;
+        releaseManualStream();
+        setManualRecordSeconds(0);
+        if (mode === "cancel") {
+          setIsManualRecording(false);
+          return;
+        }
+        try {
+          const text = await transcribeAudioBlob(blob);
+          if (!text) {
+            setSpeechError("⚠️ لم يتم التقاط كلام واضح. حاول مرة أخرى.");
+          } else if (mode === "send") {
+            handleSendMessageRef.current?.(text);
+          } else {
+            setInputText((prev) => (prev ? `${prev} ${text}` : text));
+          }
+        } catch (_) {
+          setSpeechError("⚠️ فشل تحويل الصوت لنص.");
+        } finally {
+          setIsManualRecording(false);
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setManualRecordSeconds(0);
+      setIsManualRecording(true);
+      clearManualRecordTimer();
+      manualRecordTimerRef.current = setInterval(() => {
+        setManualRecordSeconds((prev) => {
+          const next = prev + 1;
+          if (next >= MAX_MANUAL_RECORD_SECONDS) {
+            clearManualRecordTimer();
+            setSpeechError("⏱️ تم إيقاف التسجيل تلقائياً عند الحد الأقصى (دقيقتان) وتفريغ النص للمراجعة.");
+            stopManualRecording("review");
+          }
+          return next;
+        });
+      }, 1000);
+    } catch (err) {
+      releaseManualStream();
+      mediaRecorderRef.current = null;
+      setManualRecordSeconds(0);
+      setIsManualRecording(false);
+      setSpeechError(`⚠️ تعذر بدء المايكروفون (${err?.name || "خطأ"}).`);
+    }
+  };
+
+  const stopManualRecording = (mode = "review") => {
+    manualStopModeRef.current = mode;
+    clearManualRecordTimer();
+    const rec = mediaRecorderRef.current;
+    try {
+      if (rec && rec.state !== "inactive") {
+        rec.stop();
+        return;
+      }
+    } catch (_) {}
+    releaseManualStream();
+    setManualRecordSeconds(0);
+    setIsManualRecording(false);
+  };
+  const handleSendMessageRef = useRef(null);
+
   const unlockedAudioRef = useRef(null);
   const isListeningRef = useRef(false);
   const isZakaModeRef = useRef(false);
@@ -1522,6 +1642,11 @@ const speakEgyptian = useCallback(
   // Manual Mic button toggle (works discreetly outside ZAKA mode, or triggers immediate capture inside ZAKA mode)
   const toggleListening = () => {
     unlockAudioPlayback();
+    if (!isZakaModeRef.current) {
+      if (isManualRecording) stopManualRecording("review");
+      else startManualRecording();
+      return;
+    }
     if (!speechSupported) {
       setSpeechError(
         "المتصفح لا يدعم Web Speech API. يُرجى استخدام متصفح Google Chrome.",
@@ -1756,7 +1881,10 @@ const speakEgyptian = useCallback(
   ];
 
   const isActivelyCapturingVoice =
-    (!isZakaMode && isListening) || (isZakaMode && zakaPhase === "capturing");
+    isManualRecording ||
+    (!isZakaMode && isListening) ||
+    (isZakaMode && zakaPhase === "capturing");
+  handleSendMessageRef.current = handleSendMessage;
 
   return (
     <div
@@ -2277,6 +2405,10 @@ const speakEgyptian = useCallback(
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (isManualRecording) {
+              stopManualRecording("send");
+              return;
+            }
             handleSendMessage();
           }}
           className={`flex items-end gap-1.5 p-1 rounded-2xl border-2 ${
@@ -2307,10 +2439,10 @@ const speakEgyptian = useCallback(
           <button
             type="button"
             onClick={toggleListening}
-            disabled={isStreaming || !speechSupported}
+            disabled={isStreaming || isTranscribing || (isZakaMode && !speechSupported)}
             className={`min-h-11 min-w-11 px-2.5 rounded-xl flex items-center justify-center shrink-0 border-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 disabled:opacity-40 ${
               isActivelyCapturingVoice
-                ? "bg-red-600 hover:bg-red-500 text-white border-red-300"
+                ? "bg-red-600 hover:bg-red-500 text-white border-red-300 animate-pulse"
                 : isZakaMode && zakaPhase === "standby"
                   ? "bg-amber-600 hover:bg-amber-500 text-white border-amber-300"
                   : "bg-zinc-800 hover:bg-zinc-700 text-zinc-50 border-zinc-600"
@@ -2333,6 +2465,29 @@ const speakEgyptian = useCallback(
               {isActivelyCapturingVoice ? "⏹" : "🎙️"}
             </span>
           </button>
+
+          {isManualRecording && (
+            <div className="flex items-center gap-1 shrink-0 self-center">
+              <span
+                className="text-xs font-mono text-red-400 px-1.5 tabular-nums"
+                aria-label="مدة التسجيل"
+              >
+                {formatRecordTime(manualRecordSeconds)}
+              </span>
+              <button
+                type="button"
+                onClick={() => stopManualRecording("cancel")}
+                className="min-h-8 min-w-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-600 flex items-center justify-center text-sm font-bold"
+                aria-label="إلغاء التسجيل"
+                title="إلغاء التسجيل"
+              >
+                ×
+              </button>
+            </div>
+          )}
+          {isTranscribing && (
+            <span className="text-xs text-zinc-300 self-center shrink-0">جاري التفريغ…</span>
+          )}
 
           {/* Auto-Expanding 1-to-3 Line Textarea */}
           <textarea
@@ -2362,7 +2517,7 @@ const speakEgyptian = useCallback(
           {/* Integrated Send Button */}
           <button
             type="submit"
-            disabled={!inputText.trim() || isStreaming}
+            disabled={(!inputText.trim() && !isManualRecording) || isStreaming}
             className="min-h-11 min-w-11 px-3.5 rounded-xl bg-teal-600 hover:bg-teal-500 active:bg-teal-700 disabled:bg-zinc-800 disabled:opacity-40 text-white font-bold text-base border-2 border-teal-300 disabled:border-zinc-700 flex items-center justify-center shrink-0 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400"
             aria-label="إرسال الأمر"
           >

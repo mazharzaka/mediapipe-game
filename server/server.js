@@ -10,6 +10,7 @@ import { setupSocketHandler } from './sockets/socketHandler.js';
 import { getSystemStatus } from './services/systemService.js';
 import { registerSocketIo } from './ai/llmClient.js';
 import { synthesizeEgyptianSpeech } from './ai/ttsService.js';
+import { transcribeHandler } from './ai/voice/sttService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -21,7 +22,8 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
 }));
-app.use(express.json());
+app.use(express.json({ limit: '15mb' }));
+app.use(express.urlencoded({ extended: true, limit: '15mb' }));
 
 // Serve built frontend assets in production mode (redirect: false so /loly SPA route isn't redirected to /loly/ folder)
 app.use(express.static(clientDist, { redirect: false }));
@@ -85,47 +87,8 @@ app.post('/api/zaza/tts', async (req, res) => {
   }
 });
 
-// Groq Whisper STT endpoint for Egyptian Arabic + English tech terms
-app.post('/api/zaza/transcribe', express.json({ limit: '15mb' }), async (req, res) => {
-  try {
-    const { audioBase64, mimeType = 'audio/webm' } = req.body || {};
-    if (!audioBase64 || typeof audioBase64 !== 'string') {
-      return res.status(400).json({ error: 'Missing audioBase64' });
-    }
-    const apiKey = process.env.GROQ_API_KEY;
-    if (!apiKey) {
-      return res.status(503).json({ error: 'GROQ_API_KEY_MISSING' });
-    }
-
-    const audioBuffer = Buffer.from(audioBase64, 'base64');
-    const ext = mimeType.includes('ogg') ? 'ogg' : mimeType.includes('mp4') ? 'mp4' : 'webm';
-    const formData = new FormData();
-    formData.append('file', new Blob([audioBuffer], { type: mimeType }), `recording.${ext}`);
-    formData.append('model', 'whisper-large-v3-turbo');
-    formData.append('language', 'ar');
-    formData.append(
-      'prompt',
-      'أوامر باللهجة المصرية مع مصطلحات ويندوز وبرمجة بالإنجليزية مثل Chrome, POS, Ping, Task Manager'
-    );
-
-    const groqRes = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}` },
-      body: formData,
-    });
-
-    if (!groqRes.ok) {
-      const errText = await groqRes.text();
-      return res.status(groqRes.status).json({ error: errText || 'Groq Whisper failed' });
-    }
-
-    const data = await groqRes.json();
-    res.json({ text: (data?.text || '').trim() });
-  } catch (err) {
-    console.error('[ZAZA Transcribe Error]:', err.message);
-    res.status(500).json({ error: err.message });
-  }
-});
+// Groq Whisper STT endpoint (Voice Core)
+app.post('/api/zaza/transcribe', express.json({ limit: '15mb' }), transcribeHandler);
 
 // Zaza Performance & Token Audit JSON endpoint
 app.get('/api/zaza/audit', (req, res) => {
