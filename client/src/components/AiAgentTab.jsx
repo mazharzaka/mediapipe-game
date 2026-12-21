@@ -102,6 +102,7 @@ export default function AiAgentTab() {
   const [micLevel, setMicLevel] = useState(0);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [whisperSuggestion, setWhisperSuggestion] = useState("");
+  const [lightboxShot, setLightboxShot] = useState(null);
   const userEditedRef = useRef(false);
 
   const unlockAudio = useCallback(() => {
@@ -835,6 +836,26 @@ const speakEgyptian = useCallback(
       socket.off("ai_route_info", handleRouteInfo);
     };
   }, [currentStreamText, currentTools, currentRouteInfo]);
+
+  // Listen for live screenshots emitted by screen_workspace (zaza:screenshot)
+  useEffect(() => {
+    const handleScreenshot = (payload) => {
+      if (!payload?.dataUrl) return;
+      setMessages((prev) => [
+        ...prev,
+        {
+          role: "assistant",
+          content: "📸 لقطة الشاشة الحالية:",
+          screenshot: payload,
+          tools: [{ name: "screen_workspace" }],
+        },
+      ]);
+    };
+    socket.on("zaza:screenshot", handleScreenshot);
+    return () => {
+      socket.off("zaza:screenshot", handleScreenshot);
+    };
+  }, []);
 
   // Listen to live AI quota updates and fallback alerts from server
   useEffect(() => {
@@ -2220,6 +2241,52 @@ const speakEgyptian = useCallback(
               {msg.content}
             </p>
 
+            {msg.screenshot?.dataUrl && (
+              <div className="mt-1.5 rounded-xl overflow-hidden bg-[#020617] border border-slate-700/80 shadow-lg">
+                <button
+                  type="button"
+                  onClick={() => setLightboxShot(msg.screenshot)}
+                  className="block w-full bg-[#020617] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-400 group relative"
+                  aria-label="تكبير لقطة الشاشة"
+                >
+                  <img
+                    src={msg.screenshot.dataUrl}
+                    alt="لقطة شاشة الكمبيوتر"
+                    className="w-full max-h-64 object-contain bg-[#020617] transition-transform duration-150 group-hover:scale-[1.01]"
+                  />
+                  <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-md bg-[#020617]/85 border border-slate-700 text-[11px] font-bold text-slate-200">
+                    🔍 اضغط للتكبير
+                  </span>
+                </button>
+                <div className="px-3 py-2 bg-[#020617] border-t border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-300">
+                  <span className="font-mono text-[11px] text-slate-400 truncate">
+                    {msg.screenshot.width && msg.screenshot.height
+                      ? `${msg.screenshot.width}×${msg.screenshot.height}`
+                      : "JPEG"}
+                    {msg.screenshot.sizeBytes
+                      ? ` • ${Math.max(1, Math.round(msg.screenshot.sizeBytes / 1024))} KB`
+                      : ""}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setLightboxShot(msg.screenshot)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 font-bold border border-slate-700 transition-colors"
+                    >
+                      🔍 تكبير
+                    </button>
+                    <a
+                      href={msg.screenshot.dataUrl}
+                      download={`zaza-screenshot-${msg.screenshot.id || Date.now()}.jpg`}
+                      className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-bold border border-teal-400/50 transition-colors"
+                    >
+                      ⬇️ تنزيل
+                    </a>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {msg.tools && msg.tools.length > 0 && (
               <div className="flex flex-wrap gap-1.5 pt-1.5 border-t border-zinc-800">
                 {msg.tools.map((t, tIdx) => (
@@ -2570,6 +2637,55 @@ const speakEgyptian = useCallback(
           </div>
         )}
       </footer>
+
+      {/* Screenshot Lightbox Modal */}
+      {lightboxShot?.dataUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-[#020617]/95 backdrop-blur-sm flex flex-col items-center justify-center p-4 gap-3"
+          role="dialog"
+          aria-modal="true"
+          aria-label="معاينة لقطة الشاشة بالحجم الكامل"
+          onClick={() => setLightboxShot(null)}
+        >
+          <div
+            className="w-full max-w-5xl flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#020617] border border-slate-700 text-xs text-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <span className="font-mono text-slate-300">
+              📸{" "}
+              {lightboxShot.width && lightboxShot.height
+                ? `${lightboxShot.width}×${lightboxShot.height}`
+                : "لقطة الشاشة"}
+              {lightboxShot.sizeBytes
+                ? ` • ${Math.max(1, Math.round(lightboxShot.sizeBytes / 1024))} KB`
+                : ""}
+            </span>
+            <div className="flex items-center gap-2">
+              <a
+                href={lightboxShot.dataUrl}
+                download={`zaza-screenshot-${lightboxShot.id || Date.now()}.jpg`}
+                className="px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-bold border border-teal-400/50 transition-colors"
+              >
+                ⬇️ تنزيل الصورة
+              </a>
+              <button
+                type="button"
+                onClick={() => setLightboxShot(null)}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 font-bold border border-slate-600 transition-colors"
+                aria-label="إغلاق المعاينة"
+              >
+                ✕ إغلاق
+              </button>
+            </div>
+          </div>
+          <img
+            src={lightboxShot.dataUrl}
+            alt="لقطة الشاشة بالحجم الكامل"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-[95vw] max-h-[82vh] object-contain rounded-xl border border-slate-700 shadow-2xl bg-[#020617]"
+          />
+        </div>
+      )}
     </div>
   );
 }

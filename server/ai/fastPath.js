@@ -307,7 +307,7 @@ const VALID_INTERROGATIVE_REGEX =
   /(?:^|\s)(?:ايه|كام|كم|فين|امتي|امتا|ازاي|ليه|مين|هل|ماذا|متي|اين|كيف|بكام|سعر|نتيجه|اخبار|طقس|حاله|شايف|شغال|موجود|ولا\s+لا|what|how|where|when|who|why|which)(?=\s|$)/i;
 
 const VALID_SYSTEM_TARGET_REGEX =
-  /(?:^|\s)(?:ال)?(?:صوت|سماعه|سماعات|سبيكر|هيدفون|فيديو|يوتيوب|جوجل|فيسبوك|فيس|واتساب|واتس|تيليجرام|تلجرام|لينكد|انستجرام|تويتر|جيت\s*هاب|نتفليكس|شات\s*جي\s*بي\s*تي|متصفح|كروم|ايدج|فايرفوكس|تاب|تبويب|صفحه|موقع|لينك|رابط|شاشه|جهاز|كمبيوتر|حاسوب|لابتوب|ويندوز|سيستم|نظام|رام|رامات|معالج|بروسيسور|بروسيس|بطاريه|مساحه|بارتشن|بارتيشن|قرص|هارد|سله|مهملات|ريسايكل|شبكه|انترنت|نت|بنج|فلاش|ايبيهات|عمليه|تيرمنال|تيرمينال|ترمنال|بورت|كود|فيجوال|انتيجرافيتي|انتي\s*جرافيتي|انتي\s*جرافتي|حاسبه|نوتباد|نوت\s*باد|تاسك|مانجر|اعدادات|ملف|ملفات|فولدر|مجلد|شيت|اكسيل|خليه|ديسكتوب|مكتب|مستندات|دوكيومنتس|تنزيلات|داونلودز|صور|مكبر|عدسه|يمين|شمال|يسار|فوق|تحت|قدامك|قدامي|اول|تاني|ثاني|تالت|ثالث|بعده|قبله|ساعه|وقت|نوافذ|ماتش|ملخص|اغنيه|موسيقي|قران|سوره|فيلم|مسلسل|حلقه|حلقات|كورس|لعبه|توكنز|توكن|تقرير|تقارير|فاتوره|فواتير|ميزانيه|مرتبات|مصروفات|كرفان|بوك|تيست|ريستارت)(?=\s|$)|(?:\.(?:xlsx|xls|csv|pdf|txt|docx|doc|pptx|json|exe|md)\b)|(?:^|\s)(?:youtube|google|facebook|whatsapp|telegram|linkedin|github|chatgpt|chrome|browser|tab|screen|window|desktop|documents|downloads|pictures|settings|excel|vscode|antigravity|terminal|cmd|powershell|calculator|calc|notepad|taskmgr|port|cpu|ram|disk|battery|ping|recycle|erp)(?=\s|$)/i;
+  /(?:^|\s)(?:ال)?(?:صوت|سماعه|سماعات|سبيكر|هيدفون|فيديو|يوتيوب|جوجل|فيسبوك|فيس|واتساب|واتس|تيليجرام|تلجرام|لينكد|انستجرام|تويتر|جيت\s*هاب|نتفليكس|شات\s*جي\s*بي\s*تي|متصفح|كروم|ايدج|فايرفوكس|تاب|تبويب|صفحه|موقع|لينك|رابط|شاشه|شاشات|سكرين|لقطه|نافذه|ويندو|جهاز|كمبيوتر|حاسوب|لابتوب|ويندوز|سيستم|نظام|رام|رامات|معالج|بروسيسور|بروسيس|بطاريه|مساحه|بارتشن|بارتيشن|قرص|هارد|سله|مهملات|ريسايكل|شبكه|انترنت|نت|بنج|فلاش|ايبيهات|عمليه|تيرمنال|تيرمينال|ترمنال|بورت|كود|فيجوال|انتيجرافيتي|انتي\s*جرافيتي|انتي\s*جرافتي|حاسبه|نوتباد|نوت\s*باد|تاسك|مانجر|اعدادات|ملف|ملفات|فولدر|مجلد|شيت|اكسيل|خليه|ديسكتوب|مكتب|مستندات|دوكيومنتس|تنزيلات|داونلودز|صور|مكبر|عدسه|يمين|شمال|يسار|فوق|تحت|قدامك|قدامي|اول|تاني|ثاني|تالت|ثالث|بعده|قبله|ساعه|وقت|نوافذ|ماتش|ملخص|اغنيه|موسيقي|قران|سوره|فيلم|مسلسل|حلقه|حلقات|كورس|لعبه|توكنز|توكن|تقرير|تقارير|فاتوره|فواتير|ميزانيه|مرتبات|مصروفات|كرفان|بوك|تيست|ريستارت)(?=\s|$)|(?:\.(?:xlsx|xls|csv|pdf|txt|docx|doc|pptx|json|exe|md)\b)|(?:^|\s)(?:youtube|google|facebook|whatsapp|telegram|linkedin|github|chatgpt|chrome|browser|tab|screen|screenshot|display|window|desktop|minimize|maximize|restore|snap|documents|downloads|pictures|settings|excel|vscode|antigravity|terminal|cmd|powershell|calculator|calc|notepad|taskmgr|port|cpu|ram|disk|battery|ping|recycle|erp)(?=\s|$)/i;
 
 /**
  * Detects garbled, truncated, or meaningless microphone noise transcripts
@@ -572,6 +572,126 @@ function matchSystemAdminFastPath(lower) {
       requiresConfirmation: false,
       tokensUsed: 0,
       reply: "جاري اختبار اتصال الإنترنت...",
+    };
+  }
+
+  return null;
+}
+
+function matchScreenWorkspaceFastPath(lower) {
+  if (!lower) return null;
+
+  // 1. Screenshot
+  if (
+    /^(?:خد|اعمل|ابعت|ابعتلي|ارسل|ارسللي|صور|وريني|هات|هاتلي)?\s*(?:لقطه\s*شاشه|لقطه\s*للشاشه|سكرين\s*شوت|سكرين|الشاشه|screenshot|take\s*(?:a\s*)?screenshot)$/i.test(
+      lower
+    ) &&
+    /(?:سكرين|صور\s*الشاشه|وريني\s*الشاشه|لقطه|screenshot)/i.test(lower)
+  ) {
+    return {
+      type: "screen_workspace",
+      tool: "screen_workspace",
+      action: "take_screenshot",
+      args: { action: "take_screenshot" },
+      tokensUsed: 0,
+      reply: "تم التقاط لقطة الشاشة وإرسالها للواجهة.",
+    };
+  }
+
+  // 2. Show Desktop / Minimize All
+  if (
+    [
+      "وريني الديسكتوب",
+      "وريني سطح المكتب",
+      "اظهر سطح المكتب",
+      "اظهر الديسكتوب",
+      "اخفي كل النوافذ",
+      "نزل كل النوافذ",
+      "صغر كل النوافذ",
+      "صغر كل حاجه",
+      "show desktop",
+      "minimize all",
+    ].includes(lower)
+  ) {
+    return {
+      type: "screen_workspace",
+      tool: "screen_workspace",
+      action: "window_action",
+      args: { action: "window_action", operation: "show_desktop" },
+      tokensUsed: 0,
+      reply: "تمام يا ريس، أظهرتلك سطح المكتب.",
+    };
+  }
+
+  // 3. Window Actions (maximize / minimize / restore / snap_left / snap_right)
+  if (["كبر الشاشه", "كبر النافذه", "كبر الويندو", "maximize", "maximize window"].includes(lower)) {
+    return {
+      type: "screen_workspace",
+      tool: "screen_workspace",
+      action: "window_action",
+      args: { action: "window_action", operation: "maximize" },
+      tokensUsed: 0,
+      reply: "كبّرتلك النافذة يا ريس.",
+    };
+  }
+  if (["صغر النافذه", "صغر الويندو", "نزل النافذه", "minimize", "minimize window"].includes(lower)) {
+    return {
+      type: "screen_workspace",
+      tool: "screen_workspace",
+      action: "window_action",
+      args: { action: "window_action", operation: "minimize" },
+      tokensUsed: 0,
+      reply: "صغّرتلك النافذة يا ريس.",
+    };
+  }
+  if (["رجع النافذه", "استرجع النافذه", "رجع الويندو", "restore", "restore window"].includes(lower)) {
+    return {
+      type: "screen_workspace",
+      tool: "screen_workspace",
+      action: "window_action",
+      args: { action: "window_action", operation: "restore" },
+      tokensUsed: 0,
+      reply: "رجّعتلك النافذة لوضعها الطبيعي.",
+    };
+  }
+  if (["هاتها يمين", "حطها يمين", "وديها يمين", "ثبتها يمين", "يمين الشاشه", "snap right"].includes(lower)) {
+    return {
+      type: "screen_workspace",
+      tool: "screen_workspace",
+      action: "window_action",
+      args: { action: "window_action", operation: "snap_right" },
+      tokensUsed: 0,
+      reply: "ثبّتلك النافذة يمين الشاشة.",
+    };
+  }
+  if (
+    ["هاتها شمال", "هاتها يسار", "حطها شمال", "وديها شمال", "ثبتها شمال", "شمال الشاشه", "يسار الشاشه", "snap left"].includes(
+      lower
+    )
+  ) {
+    return {
+      type: "screen_workspace",
+      tool: "screen_workspace",
+      action: "window_action",
+      args: { action: "window_action", operation: "snap_left" },
+      tokensUsed: 0,
+      reply: "ثبّتلك النافذة شمال الشاشة.",
+    };
+  }
+
+  // 4. Display Info
+  if (
+    /^(?:ايه\s+(?:اللي\s+)?مفتوح\s+قدامي|ايه\s+المفتوح\s+قدامي|دقه\s+الشاشه(?:\s+كام)?|كام\s+شاشه\s+متوصله|عدد\s+الشاشات(?:\s+كام)?|معلومات\s+الشاشه|display\s+info|screen\s+info)$/i.test(
+      lower
+    )
+  ) {
+    return {
+      type: "screen_workspace",
+      tool: "screen_workspace",
+      action: "display_info",
+      args: { action: "display_info" },
+      tokensUsed: 0,
+      reply: "جاري قراءة معلومات الشاشة...",
     };
   }
 
@@ -966,14 +1086,10 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
     };
   }
 
-  // 5c. Minimize All Windows
-  if (["نزل كل النوافذ", "صغر كل حاجه", "صغر كل النوافذ", "اظهر سطح المكتب", "minimize all"].includes(lower)) {
-    return {
-      type: "powershell",
-      script: "(New-Object -ComObject Shell.Application).MinimizeAll()",
-      tokensUsed: 0,
-      reply: pickReply(["نزّلتلك كل النوافذ يا ريس.", "تمام يا هندسة، سطح المكتب قدامك.", "عيوني ليك، صغّرتلك كل حاجة.", "حاضر يا باشا، فضّيتلك الشاشة."]),
-    };
+  // 5c. Screen Workspace Fast-Path (take_screenshot, window_action, display_info)
+  const screenWorkspaceMatch = matchScreenWorkspaceFastPath(lower);
+  if (screenWorkspaceMatch) {
+    return screenWorkspaceMatch;
   }
 
   // 6. Scroll Down / Up

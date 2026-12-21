@@ -99,12 +99,31 @@ export const TOOL_BOXES = {
       { text: "أخبار الطقس إيه", tool: "reportUnsupportedTask" },
     ],
   },
-  // Reserved placeholders for future expansion (no tools registered yet)
   screen_workspace: {
-    description: "Reserved for future screen workspace tools.",
-    tools: [],
-    keywords: [],
-    examples: [],
+    description:
+      "Windows screen and workspace control: take_screenshot (capture screen as compressed JPEG to UI), window_action (minimize, maximize, restore, snap_left, snap_right, show_desktop), and display_info (connected screens count, primary resolution, foreground window title).",
+    tools: ["screen_workspace"],
+    keywords: [
+      "سكرين شوت", "سكرين", "صور الشاشه", "وريني الشاشه", "لقطه شاشه", "screenshot",
+      "وريني الديسكتوب", "اخفي كل النوافذ", "اظهر سطح المكتب", "show desktop",
+      "كبر النافذه", "كبر الشاشه", "صغر النافذه", "رجع النافذه", "هاتها يمين", "هاتها شمال", "ثبتها يمين", "ثبتها شمال",
+      "ايه اللي مفتوح قدامي", "دقه الشاشه", "كام شاشه متوصله", "معلومات الشاشه",
+    ],
+    examples: [
+      { text: "سكرين شوت", tool: "screen_workspace" },
+      { text: "ابعتلي سكرين", tool: "screen_workspace" },
+      { text: "صور الشاشة", tool: "screen_workspace" },
+      { text: "وريني الشاشة", tool: "screen_workspace" },
+      { text: "وريني الديسكتوب", tool: "screen_workspace" },
+      { text: "اخفي كل النوافذ", tool: "screen_workspace" },
+      { text: "كبر النافذة", tool: "screen_workspace" },
+      { text: "صغر النافذة", tool: "screen_workspace" },
+      { text: "هاتها يمين", tool: "screen_workspace" },
+      { text: "هاتها شمال", tool: "screen_workspace" },
+      { text: "إيه اللي مفتوح قدامي", tool: "screen_workspace" },
+      { text: "دقة الشاشة كام", tool: "screen_workspace" },
+      { text: "كام شاشة متوصلة", tool: "screen_workspace" },
+    ],
   },
   filesystem_mcp: {
     description: "Reserved for future filesystem MCP tools.",

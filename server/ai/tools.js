@@ -4,6 +4,7 @@ import { buildToolResult } from './utils/windowsShell.js';
 import { system_admin, systemPower } from './tools/systemPowerTool.js';
 import { mediaControl } from './tools/mediaControlTool.js';
 import { appLauncher } from './tools/appLauncherTool.js';
+import { screen_workspace, screenWorkspace } from './tools/screenWorkspaceTool.js';
 
 export const reportUnsupportedTask = tool({
   description: 'استدعِها للطلبات الخارجة عن الأدوات المتاحة (سؤال عام أو برمجة).',
@@ -27,7 +28,8 @@ export const aiTools = {
   system_admin,
   mediaControl,
   appLauncher,
+  screen_workspace,
   reportUnsupportedTask,
 };
 
-export { system_admin, systemPower, mediaControl, appLauncher };
+export { system_admin, systemPower, mediaControl, appLauncher, screen_workspace, screenWorkspace };

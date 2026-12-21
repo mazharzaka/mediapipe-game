@@ -16,6 +16,7 @@ import { isAiConfigured, env } from "../config/env.js";
 import { getQuotaStats } from "../ai/llmClient.js";
 import { routeCommand, filterToolsByDomain } from "../ai/router.js";
 import { aiTools } from "../ai/tools.js";
+import { setScreenSocketEmitter } from "../ai/tools/screenWorkspaceTool.js";
 import { controlMediaPlayback } from "../ai/tools/youtubeTools.js";
 import { matchZeroTokenFastPath } from "../ai/fastPath.js";
 import { synthesizeEgyptianSpeech } from "../ai/ttsService.js";
@@ -63,6 +64,10 @@ function resolveDirectActionReply(executedTools = []) {
 }
 
 export function setupSocketHandler(io) {
+  setScreenSocketEmitter((payload) => {
+    io.emit("zaza:screenshot", payload);
+  });
+
   io.on("connection", (socket) => {
     console.log(`[Socket] Client connected: ${socket.id}`);
 
