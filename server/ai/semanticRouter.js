@@ -126,10 +126,23 @@ export const TOOL_BOXES = {
     ],
   },
   filesystem_mcp: {
-    description: "Reserved for future filesystem MCP tools.",
-    tools: [],
-    keywords: [],
-    examples: [],
+    description:
+      "Safe local filesystem tools restricted to Desktop, Downloads, and Documents: list_directory, search_files (by name/extension), read_text_file (.txt/.md/.json/.csv/.log up to 20KB), and create_or_organize_file (mkdir/move/copy without permanent delete).",
+    tools: ["filesystem_mcp"],
+    keywords: [
+      "الداونلودز", "التنزيلات", "الديسكتوب", "سطح المكتب", "المستندات", "documents", "downloads", "desktop",
+      "ملفات الديسكتوب", "ملفات الداونلودز", "اخر ملفات نزلت", "دور على ملف", "ابحث عن ملف",
+      "ملف pdf", "ملف xlsx", "ملف docx", "اقرا ملف", "انشئ مجلد", "انقل ملف", "انسخ ملف",
+    ],
+    examples: [
+      { text: "إيه اللي في الداونلودز", tool: "filesystem_mcp" },
+      { text: "افتحلي ملفات الديسكتوب", tool: "filesystem_mcp" },
+      { text: "وريني مجلد Documents", tool: "filesystem_mcp" },
+      { text: "دور على ملف PDF", tool: "filesystem_mcp" },
+      { text: "هاتلي آخر ملفات نزلت", tool: "filesystem_mcp" },
+      { text: "اقرأ ملف الملاحظات من المستندات", tool: "filesystem_mcp" },
+      { text: "أنشئ مجلد جديد على الديسكتوب", tool: "filesystem_mcp" },
+    ],
   },
 };
 

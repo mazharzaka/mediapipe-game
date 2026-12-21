@@ -578,6 +578,80 @@ function matchSystemAdminFastPath(lower) {
   return null;
 }
 
+function matchFilesystemFastPath(lower) {
+  if (!lower) return null;
+
+  // 1. Latest downloads ("هاتلي آخر ملفات نزلت" / "اخر ملفات نزلت")
+  if (
+    /^(?:هات|هاتلي|وريني|اعرض|اعرضلي|شوف|شوفلي)?\s*(?:اخر|احدث)\s*(?:ملفات|الملفات)(?:\s+(?:نزلت|اتحملت|في\s+الداونلودز|في\s+التنزيلات))?$/i.test(
+      lower
+    )
+  ) {
+    return {
+      type: "filesystem_mcp",
+      tool: "filesystem_mcp",
+      action: "list_directory",
+      args: { action: "list_directory", path: "downloads", sortBy: "modified", limit: 15 },
+      tokensUsed: 0,
+      reply: "جاري عرض أحدث الملفات في الداونلودز...",
+    };
+  }
+
+  // 2. List Downloads / Desktop / Documents
+  const listDirMatch = lower.match(
+    /^(?:ايه\s+(?:اللي\s+)?في|افتحلي\s+ملفات|افتح\s+ملفات|وريني\s+(?:مجلد|فولدر|ملفات)?|اعرضلي\s+(?:مجلد|فولدر|ملفات)?|شوفلي\s+(?:مجلد|فولدر|ملفات)?|هاتلي\s+ملفات)\s+(الداونلودز|داونلودز|التنزيلات|تنزيلات|downloads|الديسكتوب|ديسكتوب|سطح\s+المكتب|desktop|المستندات|مستندات|الدوكيومنتس|دوكيومنتس|documents)$/i
+  );
+  if (listDirMatch) {
+    const rawTarget = listDirMatch[1].toLowerCase().trim();
+    let rootKey = "downloads";
+    if (/(?:ديسكتوب|سطح\s+المكتب|desktop)/i.test(rawTarget)) rootKey = "desktop";
+    else if (/(?:مستندات|دوكيومنتس|documents)/i.test(rawTarget)) rootKey = "documents";
+
+    return {
+      type: "filesystem_mcp",
+      tool: "filesystem_mcp",
+      action: "list_directory",
+      args: { action: "list_directory", path: rootKey, sortBy: "modified", limit: 30 },
+      tokensUsed: 0,
+      reply: `جاري استعراض مجلد ${rootKey}...`,
+    };
+  }
+
+  // 3. Search files by extension ("دور على ملف PDF" / "ابحث عن ملفات xlsx")
+  const searchExtMatch = lower.match(
+    /^(?:دور|ابحث)\s+(?:على|علي|عن)\s+(?:ملف|ملفات)\s+(pdf|xlsx|xls|docx|doc|png|jpg|jpeg|txt|csv|json|md|log)$/i
+  );
+  if (searchExtMatch) {
+    const ext = searchExtMatch[1].toLowerCase();
+    return {
+      type: "filesystem_mcp",
+      tool: "filesystem_mcp",
+      action: "search_files",
+      args: { action: "search_files", extension: ext, maxDepth: 3, limit: 20 },
+      tokensUsed: 0,
+      reply: `جاري البحث عن ملفات ${ext.toUpperCase()}...`,
+    };
+  }
+
+  // 4. Search files by name ("دور على ملف <name>" / "ابحث عن ملف <name>")
+  const searchNameMatch = lower.match(/^(?:دور|ابحث)\s+(?:على|علي|عن)\s+(?:ملف|ملفات)\s+(.+)$/i);
+  if (searchNameMatch) {
+    const q = searchNameMatch[1].trim();
+    if (q.length >= 2) {
+      return {
+        type: "filesystem_mcp",
+        tool: "filesystem_mcp",
+        action: "search_files",
+        args: { action: "search_files", query: q, maxDepth: 3, limit: 20 },
+        tokensUsed: 0,
+        reply: `جاري البحث عن "${q}"...`,
+      };
+    }
+  }
+
+  return null;
+}
+
 function matchScreenWorkspaceFastPath(lower) {
   if (!lower) return null;
 
@@ -1090,6 +1164,12 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
   const screenWorkspaceMatch = matchScreenWorkspaceFastPath(lower);
   if (screenWorkspaceMatch) {
     return screenWorkspaceMatch;
+  }
+
+  // 5d. Filesystem MCP Fast-Path (list_directory, search_files)
+  const filesystemMatch = matchFilesystemFastPath(lower);
+  if (filesystemMatch) {
+    return filesystemMatch;
   }
 
   // 6. Scroll Down / Up

@@ -447,7 +447,7 @@ export function filterToolsByDomain(allTools, domain, complexity) {
   const domainToolMap = {
     youtube: ['playYoutubeVideo', 'controlMediaPlayback'],
     browser: ['openBrowserUrl', 'browserTabAction'],
-    file_office: ['updateExcelCell', 'fileOperation', 'closeTarget'],
+    file_office: ['filesystem_mcp', 'updateExcelCell', 'fileOperation', 'closeTarget'],
     vision: ['screen_workspace', 'captureAndAnalyzeScreen', 'controlMagnifier', 'browserTabAction'],
     system_cli: ['screen_workspace', 'openApplication', 'closeTarget', 'runTerminalCommand', 'listOrKillProcess'],
     power: ['controlPower', 'controlMediaPlayback'],

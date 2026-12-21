@@ -1728,6 +1728,15 @@ export async function executeFastPathMatch(
     } else {
       execResult = await swTool.execute(toolArgsUsed);
     }
+  } else if (fastPathMatch.type === "filesystem_mcp") {
+    toolNameUsed = "filesystem_mcp";
+    toolArgsUsed = fastPathMatch.args;
+    const fsTool = getTool("filesystem_mcp");
+    if (dryRun || !fsTool) {
+      execResult = { success: true, verified: true, state: "completed", dryRun: true, ...toolArgsUsed };
+    } else {
+      execResult = await fsTool.execute(toolArgsUsed);
+    }
   } else if (fastPathMatch.type === "clarification") {
     return {
       text: fastPathMatch.reply,
@@ -1744,7 +1753,10 @@ export async function executeFastPathMatch(
 
   const callId = `fast_path_${Date.now()}`;
   const replyText = execResult?.success
-    ? ((fastPathMatch.type === "system_admin" || fastPathMatch.type === "screen_workspace") && execResult?.message
+    ? ((fastPathMatch.type === "system_admin" ||
+        fastPathMatch.type === "screen_workspace" ||
+        fastPathMatch.type === "filesystem_mcp") &&
+      execResult?.message
         ? execResult.message
         : fastPathMatch.reply)
     : execResult?.message || `تعذر تنفيذ الأمر: ${execResult?.error?.reason || "خطأ غير معروف"}`;

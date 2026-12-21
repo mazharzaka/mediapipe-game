@@ -5,6 +5,7 @@ import { system_admin, systemPower } from './tools/systemPowerTool.js';
 import { mediaControl } from './tools/mediaControlTool.js';
 import { appLauncher } from './tools/appLauncherTool.js';
 import { screen_workspace, screenWorkspace } from './tools/screenWorkspaceTool.js';
+import { filesystem_mcp, filesystemMcp } from './tools/filesystemTool.js';
 
 export const reportUnsupportedTask = tool({
   description: 'استدعِها للطلبات الخارجة عن الأدوات المتاحة (سؤال عام أو برمجة).',
@@ -29,7 +30,8 @@ export const aiTools = {
   mediaControl,
   appLauncher,
   screen_workspace,
+  filesystem_mcp,
   reportUnsupportedTask,
 };
 
-export { system_admin, systemPower, mediaControl, appLauncher, screen_workspace, screenWorkspace };
+export { system_admin, systemPower, mediaControl, appLauncher, screen_workspace, screenWorkspace, filesystem_mcp, filesystemMcp };
