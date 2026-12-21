@@ -1754,11 +1754,11 @@ export async function executeFastPathMatch(
   const callId = `fast_path_${Date.now()}`;
   const replyText = execResult?.success
     ? ((fastPathMatch.type === "system_admin" ||
-        fastPathMatch.type === "screen_workspace" ||
-        fastPathMatch.type === "filesystem_mcp") &&
+      fastPathMatch.type === "screen_workspace" ||
+      fastPathMatch.type === "filesystem_mcp") &&
       execResult?.message
-        ? execResult.message
-        : fastPathMatch.reply)
+      ? execResult.message
+      : fastPathMatch.reply)
     : execResult?.message || `تعذر تنفيذ الأمر: ${execResult?.error?.reason || "خطأ غير معروف"}`;
 
   recordToolExecutionState(sessionId, toolNameUsed, toolArgsUsed, execResult);
