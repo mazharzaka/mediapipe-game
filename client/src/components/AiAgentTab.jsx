@@ -233,8 +233,13 @@ export default function AiAgentTab() {
             setSpeechError("⚠️ لم يتم التقاط كلام واضح. حاول مرة أخرى.");
           } else if (mode === "send") {
             handleSendMessageRef.current?.(text);
-          } else {
-            setInputText((prev) => (prev ? `${prev} ${text}` : text));
+          } else if (!userEditedRef.current) {
+            const current = (inputRef.current?.value || "").trim();
+            if (!current) {
+              setInputText(text);
+            } else if (current !== text.trim()) {
+              setWhisperSuggestion(text);
+            }
           }
         } catch (_) {
           setSpeechError("⚠️ فشل تحويل الصوت لنص.");

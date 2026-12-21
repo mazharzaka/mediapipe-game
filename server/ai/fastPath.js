@@ -187,8 +187,12 @@ export function stripWakeWord(text) {
 
   const match = trimmed.match(WAKE_WORD_DETECT_REGEX);
   if (match && typeof match.index === "number") {
-    const fromWake = trimmed.slice(match.index).trim();
-    return fromWake.replace(WAKE_WORD_STRIP_REGEX, "").trim();
+    const before = trimmed.slice(0, match.index).trim();
+    const after = trimmed
+      .slice(match.index + match[0].length)
+      .replace(/^[،,!\.\?\s]+/, "")
+      .trim();
+    return `${before} ${after}`.replace(/\s+/g, " ").trim();
   }
 
   return trimmed;
@@ -307,7 +311,7 @@ const VALID_INTERROGATIVE_REGEX =
   /(?:^|\s)(?:ايه|كام|كم|فين|امتي|امتا|ازاي|ليه|مين|هل|ماذا|متي|اين|كيف|بكام|سعر|نتيجه|اخبار|طقس|حاله|شايف|شغال|موجود|ولا\s+لا|what|how|where|when|who|why|which)(?=\s|$)/i;
 
 const VALID_SYSTEM_TARGET_REGEX =
-  /(?:^|\s)(?:ال)?(?:صوت|سماعه|سماعات|سبيكر|هيدفون|فيديو|يوتيوب|جوجل|فيسبوك|فيس|واتساب|واتس|تيليجرام|تلجرام|لينكد|انستجرام|تويتر|جيت\s*هاب|نتفليكس|شات\s*جي\s*بي\s*تي|متصفح|كروم|ايدج|فايرفوكس|تاب|تبويب|صفحه|موقع|لينك|رابط|شاشه|شاشات|سكرين|لقطه|نافذه|ويندو|جهاز|كمبيوتر|حاسوب|لابتوب|ويندوز|سيستم|نظام|رام|رامات|معالج|بروسيسور|بروسيس|بطاريه|مساحه|بارتشن|بارتيشن|قرص|هارد|سله|مهملات|ريسايكل|شبكه|انترنت|نت|بنج|فلاش|ايبيهات|عمليه|تيرمنال|تيرمينال|ترمنال|بورت|كود|فيجوال|انتيجرافيتي|انتي\s*جرافيتي|انتي\s*جرافتي|حاسبه|نوتباد|نوت\s*باد|تاسك|مانجر|اعدادات|ملف|ملفات|فولدر|مجلد|شيت|اكسيل|خليه|ديسكتوب|مكتب|مستندات|دوكيومنتس|تنزيلات|داونلودز|صور|مكبر|عدسه|يمين|شمال|يسار|فوق|تحت|قدامك|قدامي|اول|تاني|ثاني|تالت|ثالث|بعده|قبله|ساعه|وقت|نوافذ|ماتش|ملخص|اغنيه|موسيقي|قران|سوره|فيلم|مسلسل|حلقه|حلقات|كورس|لعبه|توكنز|توكن|تقرير|تقارير|فاتوره|فواتير|ميزانيه|مرتبات|مصروفات|كرفان|بوك|تيست|ريستارت)(?=\s|$)|(?:\.(?:xlsx|xls|csv|pdf|txt|docx|doc|pptx|json|exe|md)\b)|(?:^|\s)(?:youtube|google|facebook|whatsapp|telegram|linkedin|github|chatgpt|chrome|browser|tab|screen|screenshot|display|window|desktop|minimize|maximize|restore|snap|documents|downloads|pictures|settings|excel|vscode|antigravity|terminal|cmd|powershell|calculator|calc|notepad|taskmgr|port|cpu|ram|disk|battery|ping|recycle|erp)(?=\s|$)/i;
+  /(?:^|\s)(?:ال)?(?:صوت|سماعه|سماعات|سبيكر|هيدفون|مايك|ميكروفون|فيديو|يوتيوب|جوجل|فيسبوك|فيس|واتساب|واتس|تيليجرام|تلجرام|لينكد|انستجرام|تويتر|جيت\s*هاب|نتفليكس|شات\s*جي\s*بي\s*تي|متصفح|كروم|ايدج|فايرفوكس|تاب|تبويب|صفحه|موقع|لينك|رابط|شاشه|شاشات|سكرين|لقطه|نافذه|ويندو|جهاز|كمبيوتر|حاسوب|لابتوب|ويندوز|سيستم|نظام|رام|رامات|معالج|بروسيسور|بروسيس|بطاريه|مساحه|بارتشن|بارتيشن|قرص|هارد|سله|مهملات|ريسايكل|شبكه|انترنت|نت|بنج|فلاش|ايبيهات|عمليه|تيرمنال|تيرمينال|ترمنال|بورت|كود|فيجوال|انتيجرافيتي|انتي\s*جرافيتي|انتي\s*جرافتي|حاسبه|نوتباد|نوت\s*باد|تاسك|مانجر|اعدادات|ملف|ملفات|فولدر|مجلد|شيت|اكسيل|خليه|ديسكتوب|مكتب|مستندات|دوكيومنتس|تنزيلات|داونلودز|داونلود|دونلود|صور|مكبر|عدسه|يمين|شمال|يسار|فوق|تحت|قدامك|قدامي|اول|تاني|ثاني|تالت|ثالث|بعده|قبله|ساعه|وقت|نوافذ|ماتش|ملخص|اغنيه|موسيقي|قران|سوره|فيلم|مسلسل|حلقه|حلقات|كورس|لعبه|توكنز|توكن|تقرير|تقارير|فاتوره|فواتير|ميزانيه|مرتبات|مصروفات|كرفان|بوك|تيست|ريستارت)(?=\s|$)|(?:\.(?:xlsx|xls|csv|pdf|txt|docx|doc|pptx|json|exe|md)\b)|(?:^|\s)(?:youtube|google|facebook|whatsapp|telegram|linkedin|github|chatgpt|chrome|browser|tab|screen|screenshot|display|window|desktop|minimize|maximize|restore|snap|documents|downloads|pictures|settings|excel|vscode|antigravity|terminal|cmd|powershell|calculator|calc|notepad|taskmgr|port|cpu|ram|disk|battery|ping|recycle|erp|mic|microphone)(?=\s|$)/i;
 
 /**
  * Detects garbled, truncated, or meaningless microphone noise transcripts
@@ -342,12 +346,14 @@ export function isUnclearOrNoisySpeech(normalizedLower) {
     return true;
   }
 
-  // 3. Check for any actionable command verb, interrogative/question word, or known OS/domain target
+  // 3. Check for any actionable command verb, interrogative/question word, known OS/domain target, or Franco/Latin phrase
   const hasCommandVerb = VALID_COMMAND_VERB_REGEX.test(text);
   const hasInterrogative = VALID_INTERROGATIVE_REGEX.test(text);
   const hasSystemTarget = VALID_SYSTEM_TARGET_REGEX.test(text);
+  const isFrancoOrLatinCommand =
+    words.length >= 2 && /[a-z]/i.test(text) && (/[2356789]/.test(text) || words.filter((w) => /^[a-z0-9]{2,}$/i.test(w)).length >= 2);
 
-  if (hasCommandVerb || hasInterrogative || hasSystemTarget) {
+  if (hasCommandVerb || hasInterrogative || hasSystemTarget || isFrancoOrLatinCommand) {
     return false;
   }
 
@@ -373,9 +379,13 @@ export function normalizeFastPathText(rawText) {
     .replace(/[\u064B-\u065F\u0640]/g, "")
     .replace(/[أإآ]/g, "ا")
     .replace(/[ة]/g, "ه")
+    .replace(/[ى]/g, "ي")
     .replace(/[؟?!,،؛"'\[\]{}]+/g, " ")
     .replace(/(?<!\d):|:(?!\d)/g, " ")
     .replace(/(?:^|\s)\.+|\.(?=\s|$)/g, " ")
+    .replace(/\bdesk\s+top\b/gi, "desktop")
+    .replace(/الديسك\s+توب/g, "الديسكتوب")
+    .replace(/ديسك\s+توب/g, "ديسكتوب")
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase();
@@ -427,6 +437,8 @@ function matchSystemAdminFastPath(lower) {
       "اعمل سليب",
       "خلي الجهاز يعمل سليب",
       "دخل الجهاز وضع السكون",
+      "نيم الجهاز",
+      "نيم الكمبيوتر",
       "وضع السكون",
       "سكون",
       "sleep",
@@ -599,7 +611,7 @@ function matchFilesystemFastPath(lower) {
 
   // 2. List Downloads / Desktop / Documents
   const listDirMatch = lower.match(
-    /^(?:ايه\s+(?:اللي\s+)?في|افتحلي\s+ملفات|افتح\s+ملفات|وريني\s+(?:مجلد|فولدر|ملفات)?|اعرضلي\s+(?:مجلد|فولدر|ملفات)?|شوفلي\s+(?:مجلد|فولدر|ملفات)?|هاتلي\s+ملفات)\s+(الداونلودز|داونلودز|التنزيلات|تنزيلات|downloads|الديسكتوب|ديسكتوب|سطح\s+المكتب|desktop|المستندات|مستندات|الدوكيومنتس|دوكيومنتس|documents)$/i
+    /^(?:ايه\s+(?:اللي\s+)?في|افتحلي\s+ملفات|افتح\s+ملفات|وريني\s+(?:مجلد|فولدر|ملفات)?|اعرضلي\s+(?:مجلد|فولدر|ملفات)?|شوفلي\s+(?:مجلد|فولدر|ملفات)?|هاتلي\s+ملفات)\s+(الداونلودز|داونلودز|الداونلود|داونلود|الدونلود|دونلود|التنزيلات|تنزيلات|downloads|الديسكتوب|ديسكتوب|سطح\s+المكتب|desktop|المستندات|مستندات|الدوكيومنتس|دوكيومنتس|documents)$/i
   );
   if (listDirMatch) {
     const rawTarget = listDirMatch[1].toLowerCase().trim();
@@ -617,12 +629,13 @@ function matchFilesystemFastPath(lower) {
     };
   }
 
-  // 3. Search files by extension ("دور على ملف PDF" / "ابحث عن ملفات xlsx")
+  // 3. Search files by extension ("دور على ملف PDF" / "ابحث عن ملفات xlsx" / "دور علي بي دي اف")
   const searchExtMatch = lower.match(
-    /^(?:دور|ابحث)\s+(?:على|علي|عن)\s+(?:ملف|ملفات)\s+(pdf|xlsx|xls|docx|doc|png|jpg|jpeg|txt|csv|json|md|log)$/i
+    /^(?:دور|ابحث)\s+(?:علي|عن)\s+(?:(?:ملف|ملفات)\s+)?(pdf|بي\s*دي\s*اف|xlsx|xls|docx|doc|png|jpg|jpeg|txt|csv|json|md|log)$/i
   );
   if (searchExtMatch) {
-    const ext = searchExtMatch[1].toLowerCase();
+    const rawExt = searchExtMatch[1].toLowerCase().trim();
+    const ext = /بي\s*دي\s*اف/.test(rawExt) ? "pdf" : rawExt;
     return {
       type: "filesystem_mcp",
       tool: "filesystem_mcp",
@@ -803,7 +816,7 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
   // Strip optional ZAZA wake word first before diacritic/alef normalization
   let cleaned = normalizeFastPathText(stripWakeWord(rawTrimmed))
     .replace(
-      /(?<=^|\s)(?:لي|لنا|لو\s*سمحت|بعد\s*اذنك|من\s*فضلك|ممكن|يا\s*ريس|يا\s*باشا|يا\s*هندسه|يا\s*كبير|يا\s*بطل|يا\s*برنس|يا\s*صاحبي|يا\s*ظاظا|حالا|دلوقتي)(?=\s|$)/gi,
+      /(?<=^|\s)(?:لي|لنا|لو\s*سمحت|بعد\s*اذنك|من\s*فضلك|ممكن|يا\s*ريس|يا\s*باشا|يا\s*هندسه|يا\s*كبير|يا\s*بطل|يا\s*برنس|يا\s*صاحبي|يا\s*ظاظا|حالا|دلوقتي|بسرعه)(?=\s|$)/gi,
       " "
     )
     .replace(/\s+/g, " ")
