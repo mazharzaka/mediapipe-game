@@ -101,6 +101,8 @@ export default function AiAgentTab() {
   const sharedAudioCtxRef = useRef(null);
   const [micLevel, setMicLevel] = useState(0);
   const [isTranscribing, setIsTranscribing] = useState(false);
+  const [whisperSuggestion, setWhisperSuggestion] = useState("");
+  const userEditedRef = useRef(false);
 
   const unlockAudio = useCallback(() => {
     if (audioUnlockedRef.current || typeof window === "undefined") return;
@@ -1698,6 +1700,8 @@ const speakEgyptian = useCallback(
       finalTranscriptRef.current = "";
       latestInterimRef.current = "";
     } else {
+      userEditedRef.current = false;
+      setWhisperSuggestion("");
       finalTranscriptRef.current = "";
       latestInterimRef.current = "";
       setInputText("");
@@ -1763,6 +1767,8 @@ const speakEgyptian = useCallback(
 
     const prompt = normalizeArabicSpeech(strippedPrompt || rawPrompt);
     if (!prompt || isStreaming) return;
+    setWhisperSuggestion("");
+    userEditedRef.current = false;
 
     const now = Date.now();
     if (
@@ -2495,6 +2501,7 @@ const speakEgyptian = useCallback(
             rows={1}
             value={inputText}
             onChange={(e) => {
+              userEditedRef.current = true;
               setInputText(e.target.value);
               syncTextareaHeight(e.target);
             }}
@@ -2526,6 +2533,42 @@ const speakEgyptian = useCallback(
             </span>
           </button>
         </form>
+
+        {/* Optional Groq Whisper Suggestion Chip */}
+        {whisperSuggestion && (
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-zinc-950 border border-teal-700/70 text-xs text-zinc-200">
+            <span className="truncate">
+              اقتراح أدق: &ldquo;{whisperSuggestion}&rdquo;
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setInputText(whisperSuggestion);
+                  setWhisperSuggestion("");
+                  if (inputRef.current) {
+                    inputRef.current.focus();
+                    syncTextareaHeight(inputRef.current);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-bold transition-colors"
+              >
+                تطبيق
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWhisperSuggestion("");
+                  userEditedRef.current = false;
+                }}
+                className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold transition-colors"
+                aria-label="إخفاء الاقتراح"
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
       </footer>
     </div>
   );
