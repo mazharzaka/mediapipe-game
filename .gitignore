@@ -5,6 +5,7 @@ node_modules/
 *.env.*
 .env.example
 
+server/data/*.db*
 server/data/*.db
 server/data/*.db-wal
 server/data/*.db-shm

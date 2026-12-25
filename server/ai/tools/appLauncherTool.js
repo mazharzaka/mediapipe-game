@@ -585,7 +585,8 @@ async function playYouTube(query) {
 }
 
 function openUrl(targetUrl) {
-  if (!targetUrl) {
+  const raw = String(targetUrl || '').trim();
+  if (!raw) {
     return buildToolResult({
       success: false,
       verified: false,
@@ -594,7 +595,37 @@ function openUrl(targetUrl) {
       error: { code: 'MISSING_URL', reason: 'أضف الرابط.', recoveryHint: 'قل: افتح جوجل' },
     });
   }
-  const finalUrl = targetUrl.startsWith('http') ? targetUrl : `https://${targetUrl}`;
+
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(raw);
+  const candidate = hasScheme ? raw : `https://${raw}`;
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch {
+    return buildToolResult({
+      success: false,
+      verified: false,
+      state: 'failed',
+      message: 'الرابط غير صالح.',
+      error: { code: 'INVALID_URL', reason: `تنسيق الرابط غير صحيح: ${raw}` },
+    });
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return buildToolResult({
+      success: false,
+      verified: false,
+      state: 'failed',
+      message: `بروتوكول غير مسموح (${parsed.protocol}) — يُسمح فقط بروابط http و https.`,
+      error: {
+        code: 'DISALLOWED_URL_PROTOCOL',
+        reason: `تم رفض البروتوكول "${parsed.protocol}".`,
+        recoveryHint: 'استخدم رابطاً يبدأ بـ https:// أو http:// فقط.',
+      },
+    });
+  }
+
+  const finalUrl = parsed.toString();
   return new Promise((resolve) => {
     exec(`rundll32.exe url.dll,FileProtocolHandler "${finalUrl}"`, { shell: 'cmd.exe', timeout: 5000 }, (err) => {
       if (err) {
