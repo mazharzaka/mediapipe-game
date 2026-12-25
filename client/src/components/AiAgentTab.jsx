@@ -3,10 +3,30 @@ import { socket } from "../socket";
 
 // Wake Word Variations & Regexes matching all Egyptian Arabic & English phonetic forms of "ZAZA — ظاظا"
 const WAKE_WORD_VARIANTS = [
-  "ظاظا", "ظاظه", "ظاظة", "زازا", "زازه", "زازة",
-  "زوزو", "زوزه", "زوزة", "ذاذا", "سازه", "زاقا",
-  "زاكا", "زكا", "زكى", "زكي", "زادكا",
-  "ZAZA", "zaza", "Zozo", "zozo", "Zaka", "zaka", "Zaqa",
+  "ظاظا",
+  "ظاظه",
+  "ظاظة",
+  "زازا",
+  "زازه",
+  "زازة",
+  "زوزو",
+  "زوزه",
+  "زوزة",
+  "ذاذا",
+  "سازه",
+  "زاقا",
+  "زاكا",
+  "زكا",
+  "زكى",
+  "زكي",
+  "زادكا",
+  "ZAZA",
+  "zaza",
+  "Zozo",
+  "zozo",
+  "Zaka",
+  "zaka",
+  "Zaqa",
 ];
 
 const WAKE_WORD_DETECT_REGEX =
@@ -46,7 +66,10 @@ function normalizeArabicSpeech(text) {
     .trim()
     .replace(/[\u064B-\u065F\u0640]/g, "")
     .replace(/[أإآ]/g, "ا")
-    .replace(/(?:^|\s)ال\s+(يوتيوب|يوتوب|شاش[ةه]|صوت|فيديو|تاب|يمين|شمال|يسار)/gi, " ال$1")
+    .replace(
+      /(?:^|\s)ال\s+(يوتيوب|يوتوب|شاش[ةه]|صوت|فيديو|تاب|يمين|شمال|يسار)/gi,
+      " ال$1",
+    )
     .replace(/\b(?:ال)?يوتوب\b/gi, "اليوتيوب")
     .replace(/\bيوتيوب\b/gi, "اليوتيوب")
     .replace(/\bفلاش\s*لايت\b/gi, "flash-lite")
@@ -125,8 +148,14 @@ export default function AiAgentTab() {
 
   useEffect(() => {
     const onFirstGesture = () => unlockAudio();
-    window.addEventListener("pointerdown", onFirstGesture, { once: true, passive: true });
-    window.addEventListener("keydown", onFirstGesture, { once: true, passive: true });
+    window.addEventListener("pointerdown", onFirstGesture, {
+      once: true,
+      passive: true,
+    });
+    window.addEventListener("keydown", onFirstGesture, {
+      once: true,
+      passive: true,
+    });
     return () => {
       window.removeEventListener("pointerdown", onFirstGesture);
       window.removeEventListener("keydown", onFirstGesture);
@@ -149,7 +178,10 @@ export default function AiAgentTab() {
       const res = await fetch("/api/zaza/transcribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ audioBase64: base64, mimeType: blob.type || "audio/webm" }),
+        body: JSON.stringify({
+          audioBase64: base64,
+          mimeType: blob.type || "audio/webm",
+        }),
       });
       if (!res.ok) return "";
       const data = await res.json();
@@ -165,6 +197,9 @@ export default function AiAgentTab() {
   const manualStopModeRef = useRef("review");
   const manualStreamRef = useRef(null);
   const manualRecordTimerRef = useRef(null);
+  const manualRecognitionRef = useRef(null);
+  const manualBaseTextRef = useRef("");
+  const manualLiveTextRef = useRef("");
 
   const MAX_MANUAL_RECORD_SECONDS = 120;
 
@@ -181,15 +216,23 @@ export default function AiAgentTab() {
     }
   };
 
+  const stopManualSpeechPreview = () => {
+    try {
+      manualRecognitionRef.current?.abort();
+    } catch (_) {}
+    manualRecognitionRef.current = null;
+  };
+
   const releaseManualStream = () => {
     clearManualRecordTimer();
+    stopManualSpeechPreview();
     try {
       manualStreamRef.current?.getTracks().forEach((t) => t.stop());
     } catch (_) {}
     manualStreamRef.current = null;
   };
 
-  // Manual mic: MediaRecorder -> /api/zaza/transcribe (Groq Whisper). No auto-send on silence.
+  // Manual mic: Hybrid (SpeechRecognition live preview + MediaRecorder -> /api/zaza/transcribe).
   const startManualRecording = async () => {
     if (isManualRecording || isTranscribing) return;
     setSpeechError("");
@@ -198,49 +241,119 @@ export default function AiAgentTab() {
       setSpeechError(insecureMsg);
       return;
     }
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    if (
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
       setSpeechError("المتصفح لا يدعم تسجيل الصوت (MediaRecorder).");
       return;
     }
     try {
+      manualBaseTextRef.current = inputText.trim();
+      manualLiveTextRef.current = "";
+
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       manualStreamRef.current = stream;
-      const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"].find(
-        (m) => MediaRecorder.isTypeSupported?.(m),
-      );
-      const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      const mime = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+        "audio/ogg",
+      ].find((m) => MediaRecorder.isTypeSupported?.(m));
+      const recorder = mime
+        ? new MediaRecorder(stream, { mimeType: mime })
+        : new MediaRecorder(stream);
       audioChunksRef.current = [];
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data);
       };
       recorder.onstop = async () => {
         const mode = manualStopModeRef.current;
-        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || mime || "audio/webm" });
+        const blob = new Blob(audioChunksRef.current, {
+          type: recorder.mimeType || mime || "audio/webm",
+        });
         audioChunksRef.current = [];
         mediaRecorderRef.current = null;
+        stopManualSpeechPreview();
         releaseManualStream();
-        setManualRecordSeconds(0);
         if (mode === "cancel") {
+          setInputText(manualBaseTextRef.current);
+          setManualRecordSeconds(0);
           setIsManualRecording(false);
           return;
         }
         try {
-          const text = await transcribeAudioBlob(blob);
-          if (!text) {
+          const whisperText = await transcribeAudioBlob(blob);
+          const liveText = manualLiveTextRef.current.trim();
+          const chosenText = whisperText || liveText;
+          if (!chosenText) {
             setSpeechError("⚠️ لم يتم التقاط كلام واضح. حاول مرة أخرى.");
-          } else if (mode === "send") {
-            handleSendMessageRef.current?.(text);
           } else {
-            setInputText((prev) => (prev ? `${prev} ${text}` : text));
+            const combined = manualBaseTextRef.current
+              ? `${manualBaseTextRef.current} ${chosenText}`
+              : chosenText;
+            if (mode === "send") {
+              handleSendMessageRef.current?.(combined);
+            } else {
+              setInputText(combined);
+            }
           }
         } catch (_) {
-          setSpeechError("⚠️ فشل تحويل الصوت لنص.");
+          const liveText = manualLiveTextRef.current.trim();
+          if (liveText) {
+            const combined = manualBaseTextRef.current
+              ? `${manualBaseTextRef.current} ${liveText}`
+              : liveText;
+            if (mode === "send") {
+              handleSendMessageRef.current?.(combined);
+            } else {
+              setInputText(combined);
+            }
+          } else {
+            setSpeechError("⚠️ فشل تحويل الصوت لنص.");
+          }
         } finally {
+          stopManualSpeechPreview();
+          releaseManualStream();
+          setManualRecordSeconds(0);
           setIsManualRecording(false);
         }
       };
       mediaRecorderRef.current = recorder;
       recorder.start();
+
+      // Live preview via SpeechRecognition (optional; MediaRecorder works alone if unsupported)
+      const SpeechRec =
+        window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (SpeechRec) {
+        try {
+          const rec = new SpeechRec();
+          rec.lang = "ar-EG";
+          rec.interimResults = true;
+          rec.continuous = true;
+          rec.onresult = (event) => {
+            let transcript = "";
+            for (let i = 0; i < event.results.length; i += 1) {
+              transcript += event.results[i][0]?.transcript || "";
+            }
+            const live = transcript.replace(/\s+/g, " ").trim();
+            manualLiveTextRef.current = live;
+            if (live) {
+              setInputText(
+                manualBaseTextRef.current
+                  ? `${manualBaseTextRef.current} ${live}`
+                  : live,
+              );
+            }
+          };
+          rec.onerror = () => {};
+          rec.start();
+          manualRecognitionRef.current = rec;
+        } catch (_) {
+          manualRecognitionRef.current = null;
+        }
+      }
+
       setManualRecordSeconds(0);
       setIsManualRecording(true);
       clearManualRecordTimer();
@@ -249,7 +362,9 @@ export default function AiAgentTab() {
           const next = prev + 1;
           if (next >= MAX_MANUAL_RECORD_SECONDS) {
             clearManualRecordTimer();
-            setSpeechError("⏱️ تم إيقاف التسجيل تلقائياً عند الحد الأقصى (دقيقتان) وتفريغ النص للمراجعة.");
+            setSpeechError(
+              "⏱️ تم إيقاف التسجيل تلقائياً عند الحد الأقصى (دقيقتان) وتفريغ النص للمراجعة.",
+            );
             stopManualRecording("review");
           }
           return next;
@@ -267,6 +382,7 @@ export default function AiAgentTab() {
   const stopManualRecording = (mode = "review") => {
     manualStopModeRef.current = mode;
     clearManualRecordTimer();
+    stopManualSpeechPreview();
     const rec = mediaRecorderRef.current;
     try {
       if (rec && rec.state !== "inactive") {
@@ -478,7 +594,7 @@ export default function AiAgentTab() {
   }, [messages, currentStreamText, isStreaming, pendingAction]);
 
   // Socket listeners for streaming AI responses & errors
-const speakEgyptian = useCallback(
+  const speakEgyptian = useCallback(
     async (text, audioBase64 = null) => {
       if (isMuted) return;
       if (!text || typeof text !== "string" || !text.trim()) return;
@@ -504,7 +620,8 @@ const speakEgyptian = useCallback(
       } catch (_) {}
 
       const fallbackSpeak = () => {
-        if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+        if (typeof window === "undefined" || !("speechSynthesis" in window))
+          return;
         const utterance = new SpeechSynthesisUtterance(cleanText);
         utterance.lang = "ar-EG";
         utterance.pitch = 1.0;
@@ -568,7 +685,10 @@ const speakEgyptian = useCallback(
         const url = URL.createObjectURL(blob);
         await playAudioSrc(url, url);
       } catch (err) {
-        console.warn("[TTS playback failed, using Web Speech fallback]:", err?.message || err);
+        console.warn(
+          "[TTS playback failed, using Web Speech fallback]:",
+          err?.message || err,
+        );
         fallbackSpeak();
       }
     },
@@ -583,7 +703,9 @@ const speakEgyptian = useCallback(
   useEffect(() => {
     if (!isStreaming) return;
     const watchdogId = setTimeout(() => {
-      console.warn("[Watchdog] isStreaming exceeded 15000ms without ai_stream_done/ai_error. Resetting.");
+      console.warn(
+        "[Watchdog] isStreaming exceeded 15000ms without ai_stream_done/ai_error. Resetting.",
+      );
       setIsStreaming(false);
     }, 15000);
     return () => clearTimeout(watchdogId);
@@ -627,8 +749,10 @@ const speakEgyptian = useCallback(
               ? data.debugTrace.latencyMs
               : null;
 
-        const rawDomain = data?.debugTrace?.domain || currentRouteInfo?.domain || "chat";
-        const normalizedDomain = rawDomain === "youtube" ? "media_control" : rawDomain;
+        const rawDomain =
+          data?.debugTrace?.domain || currentRouteInfo?.domain || "chat";
+        const normalizedDomain =
+          rawDomain === "youtube" ? "media_control" : rawDomain;
 
         const trace = data?.debugTrace
           ? {
@@ -641,7 +765,10 @@ const speakEgyptian = useCallback(
               heardText: currentRouteInfo?.rawText || "",
               cleanText: currentRouteInfo?.cleanText || "",
               domain: normalizedDomain,
-              model: data?.model || currentRouteInfo?.targetModel || "gemini-3.1-flash-lite",
+              model:
+                data?.model ||
+                currentRouteInfo?.targetModel ||
+                "gemini-3.1-flash-lite",
               tokens: resolvedTokens,
               latencyMs: resolvedLatencyMs,
             };
@@ -660,14 +787,18 @@ const speakEgyptian = useCallback(
             speakEgyptian(finalText, data.audioBase64);
           } else {
             pendingTtsTextRef.current = finalText;
-            if (ttsFallbackTimerRef.current) clearTimeout(ttsFallbackTimerRef.current);
+            if (ttsFallbackTimerRef.current)
+              clearTimeout(ttsFallbackTimerRef.current);
             ttsFallbackTimerRef.current = setTimeout(() => {
               ttsFallbackTimerRef.current = null;
               if (pendingTtsTextRef.current) {
                 const textToSpeak = pendingTtsTextRef.current;
                 pendingTtsTextRef.current = "";
                 if (isZakaModeRef.current) {
-                  speakReplyRef.current?.(textToSpeak, { resumePhase: "standby", audioBase64: null });
+                  speakReplyRef.current?.(textToSpeak, {
+                    resumePhase: "standby",
+                    audioBase64: null,
+                  });
                 } else {
                   speakEgyptian(textToSpeak, null);
                 }
@@ -677,7 +808,13 @@ const speakEgyptian = useCallback(
         }
       }
 
-      if (finalText && isZakaModeRef.current && !data?.error && !data?.requiresConfirmation && data?.audioBase64) {
+      if (
+        finalText &&
+        isZakaModeRef.current &&
+        !data?.error &&
+        !data?.requiresConfirmation &&
+        data?.audioBase64
+      ) {
         speakReplyRef.current?.(finalText, {
           resumePhase: "standby",
           audioBase64: data.audioBase64,
@@ -795,7 +932,10 @@ const speakEgyptian = useCallback(
       pendingTtsTextRef.current = "";
       if (!textToSpeak) return;
       if (isZakaModeRef.current) {
-        speakReplyRef.current?.(textToSpeak, { resumePhase: "standby", audioBase64: null });
+        speakReplyRef.current?.(textToSpeak, {
+          resumePhase: "standby",
+          audioBase64: null,
+        });
       } else {
         speakEgyptian(textToSpeak, null);
       }
@@ -946,7 +1086,8 @@ const speakEgyptian = useCallback(
             zakaPhaseRef.current !== "disarmed" &&
             zakaPhaseRef.current !== "mic_error"
           ) {
-            const targetPhase = options.resumePhase || zakaPhaseRef.current || "standby";
+            const targetPhase =
+              options.resumePhase || zakaPhaseRef.current || "standby";
             zakaPhaseRef.current = targetPhase;
             setZakaPhase(targetPhase);
             isUserStoppedRef.current = false;
@@ -1066,7 +1207,8 @@ const speakEgyptian = useCallback(
   const getInsecureOriginWarning = useCallback(() => {
     if (typeof window === "undefined") return "";
     const host = window.location.hostname;
-    const isLocal = host === "localhost" || host === "127.0.0.1" || host === "::1";
+    const isLocal =
+      host === "localhost" || host === "127.0.0.1" || host === "::1";
     if (!window.isSecureContext && !isLocal) {
       return `❌ المتصفح يمنع المايكروفون لأن الصفحة مفتوحة عبر رابط غير آمن (http://${host}). افتح الرابط عبر HTTPS (مثل Dev Tunnels) لتشغيل المايك على الموبايل.`;
     }
@@ -1132,7 +1274,9 @@ const speakEgyptian = useCallback(
             zakaPhaseRef.current = "mic_error";
             setZakaPhase("mic_error");
           }
-          setSpeechError(`⚠️ تعذر بدء المايكروفون (${err?.name || "خطأ"}): اضغط إعادة تنشيط المايك.`);
+          setSpeechError(
+            `⚠️ تعذر بدء المايكروفون (${err?.name || "خطأ"}): اضغط إعادة تنشيط المايك.`,
+          );
         }
       }, RECOGNITION_RESTART_DELAY_MS);
     },
@@ -1310,7 +1454,9 @@ const speakEgyptian = useCallback(
                 !latestInterimRef.current
               ) {
                 const greeting =
-                  ZAZA_GREETINGS[Math.floor(Math.random() * ZAZA_GREETINGS.length)];
+                  ZAZA_GREETINGS[
+                    Math.floor(Math.random() * ZAZA_GREETINGS.length)
+                  ];
                 setMessages((prev) => [
                   ...prev,
                   { role: "assistant", content: greeting, tools: [] },
@@ -1368,7 +1514,9 @@ const speakEgyptian = useCallback(
           }
         }
 
-        latestInterimRef.current = interimTranscript.replace(/\s+/g, " ").trim();
+        latestInterimRef.current = interimTranscript
+          .replace(/\s+/g, " ")
+          .trim();
 
         const liveCombinedText = [
           finalTranscriptRef.current,
@@ -1462,7 +1610,9 @@ const speakEgyptian = useCallback(
             zakaPhaseRef.current = "mic_error";
             setZakaPhase("mic_error");
           }
-          setSpeechError("❌ تعذر الوصول إلى المايكروفون (قد يكون مستخدماً في تطبيق آخر).");
+          setSpeechError(
+            "❌ تعذر الوصول إلى المايكروفون (قد يكون مستخدماً في تطبيق آخر).",
+          );
           return;
         }
 
@@ -1471,7 +1621,9 @@ const speakEgyptian = useCallback(
             zakaPhaseRef.current = "mic_error";
             setZakaPhase("mic_error");
           }
-          setSpeechError(`⚠️ توقف المايكروفون بسبب خطأ (${event.error}). اضغط إعادة تشغيل المايك.`);
+          setSpeechError(
+            `⚠️ توقف المايكروفون بسبب خطأ (${event.error}). اضغط إعادة تشغيل المايك.`,
+          );
         }
       };
 
@@ -1480,7 +1632,11 @@ const speakEgyptian = useCallback(
         isListeningRef.current = false;
 
         // Auto-Resume during breath pause (in manual mode) or continuous standby (in ZAZA mode), but NEVER while TTS is speaking
-        if (!isUserStoppedRef.current && !isSilenceCompletedRef.current && !isSpeakingRef.current) {
+        if (
+          !isUserStoppedRef.current &&
+          !isSilenceCompletedRef.current &&
+          !isSpeakingRef.current
+        ) {
           if (latestInterimRef.current) {
             finalTranscriptRef.current = [
               finalTranscriptRef.current,
@@ -1707,13 +1863,12 @@ const speakEgyptian = useCallback(
   };
 
   const handleInstantVoiceSend = () => {
-    const assembledText = (
+    const assembledText =
       [finalTranscriptRef.current, latestInterimRef.current]
         .filter(Boolean)
         .join(" ")
         .replace(/\s+/g, " ")
-        .trim() || inputText.trim()
-    );
+        .trim() || inputText.trim();
 
     clearSilenceTimer();
     clearZakaAwakeTimer();
@@ -1738,7 +1893,11 @@ const speakEgyptian = useCallback(
 
   const handleSendMessage = (textToSend, options = {}) => {
     unlockAudioPlayback();
-    if (!options.keepZakaAlive && isListeningRef.current && !isZakaModeRef.current) {
+    if (
+      !options.keepZakaAlive &&
+      isListeningRef.current &&
+      !isZakaModeRef.current
+    ) {
       stopVoiceSession();
       finalTranscriptRef.current = "";
       latestInterimRef.current = "";
@@ -1747,7 +1906,8 @@ const speakEgyptian = useCallback(
     const rawPrompt = (textToSend ?? inputText).trim();
     // Strip optional wake word prefix if user typed or spoke it manually
     const strippedPrompt = rawPrompt.replace(WAKE_WORD_STRIP_REGEX, "").trim();
-    const isWakeWordOnly = WAKE_WORD_DETECT_REGEX.test(rawPrompt) && !strippedPrompt;
+    const isWakeWordOnly =
+      WAKE_WORD_DETECT_REGEX.test(rawPrompt) && !strippedPrompt;
     if (isWakeWordOnly) {
       const greeting =
         ZAZA_GREETINGS[Math.floor(Math.random() * ZAZA_GREETINGS.length)];
@@ -1953,53 +2113,57 @@ const speakEgyptian = useCallback(
 
         {/* Right: Magnifier Quick Icon + "🌙 وضع السهرة (زاقا)" Toggle + Mute/Unmute TTS */}
 
-          <button
-            type="button"
-            onClick={() => setShowMagnifier((prev) => !prev)}
-            className={`min-h-11 min-w-11 px-2.5 py-1 rounded-xl flex items-center justify-center gap-1 font-bold text-xs border-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
-              showMagnifier
-                ? "bg-teal-600 text-white border-teal-300"
-                : "bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border-zinc-700"
-            }`}
-            aria-expanded={showMagnifier}
-            aria-label="لوحة تحكم العدسة المكبرة لويندوز"
-            title="العدسة المكبرة"
-          >
-            <span aria-hidden="true">🔍</span>
-            <span className="hidden sm:inline">عدسة</span>
-          </button>
+        <button
+          type="button"
+          onClick={() => setShowMagnifier((prev) => !prev)}
+          className={`min-h-11 min-w-11 px-2.5 py-1 rounded-xl flex items-center justify-center gap-1 font-bold text-xs border-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
+            showMagnifier
+              ? "bg-teal-600 text-white border-teal-300"
+              : "bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border-zinc-700"
+          }`}
+          aria-expanded={showMagnifier}
+          aria-label="لوحة تحكم العدسة المكبرة لويندوز"
+          title="العدسة المكبرة"
+        >
+          <span aria-hidden="true">🔍</span>
+          <span className="hidden sm:inline">عدسة</span>
+        </button>
 
-          <button
-            type="button"
-            onClick={() => setIsMuted((prev) => !prev)}
-            className={`min-h-11 min-w-11 px-2.5 py-1 rounded-xl flex items-center justify-center gap-1 font-bold text-xs border-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
-              isMuted
-                ? "bg-red-600 text-white border-red-400"
-                : "bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border-zinc-600"
-            }`}
-            aria-pressed={isMuted}
-            aria-label={isMuted ? "تفعيل الصوت (Unmute)" : "كتم صوت المساعد (Mute)"}
-            title={isMuted ? "تفعيل النطق الصوتي" : "كتم النطق الصوتي"}
-          >
-            <span aria-hidden="true">{isMuted ? "🔇" : "🔊"}</span>
-          </button>
+        <button
+          type="button"
+          onClick={() => setIsMuted((prev) => !prev)}
+          className={`min-h-11 min-w-11 px-2.5 py-1 rounded-xl flex items-center justify-center gap-1 font-bold text-xs border-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 ${
+            isMuted
+              ? "bg-red-600 text-white border-red-400"
+              : "bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border-zinc-600"
+          }`}
+          aria-pressed={isMuted}
+          aria-label={
+            isMuted ? "تفعيل الصوت (Unmute)" : "كتم صوت المساعد (Mute)"
+          }
+          title={isMuted ? "تفعيل النطق الصوتي" : "كتم النطق الصوتي"}
+        >
+          <span aria-hidden="true">{isMuted ? "🔇" : "🔊"}</span>
+        </button>
 
-          <button
-            type="button"
-            onClick={toggleZakaMode}
-            className={`min-h-11 px-2.5 sm:px-3.5 py-1 rounded-xl flex items-center gap-1.5 font-bold text-xs sm:text-sm border-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 shrink-0 ${
-              isZakaMode
-                ? "bg-amber-600 hover:bg-amber-500 text-white border-amber-300"
-                : "bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border-zinc-600"
-            }`}
-            aria-pressed={isZakaMode}
-            aria-label="تفعيل أو إيقاف وضع السهرة الصوتي بكلمة النداء ZAZA ظاظا"
-          >
-            <span aria-hidden="true">🌙</span>
-            <span>
-              {isZakaMode ? "إغلاق السهرة (ZAZA - ظاظا)" : "وضع السهرة (ZAZA - ظاظا)"}
-            </span>
-          </button>
+        <button
+          type="button"
+          onClick={toggleZakaMode}
+          className={`min-h-11 px-2.5 sm:px-3.5 py-1 rounded-xl flex items-center gap-1.5 font-bold text-xs sm:text-sm border-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 shrink-0 ${
+            isZakaMode
+              ? "bg-amber-600 hover:bg-amber-500 text-white border-amber-300"
+              : "bg-zinc-800 hover:bg-zinc-700 text-zinc-100 border-zinc-600"
+          }`}
+          aria-pressed={isZakaMode}
+          aria-label="تفعيل أو إيقاف وضع السهرة الصوتي بكلمة النداء ZAZA ظاظا"
+        >
+          <span aria-hidden="true">🌙</span>
+          <span>
+            {isZakaMode
+              ? "إغلاق السهرة (ZAZA - ظاظا)"
+              : "وضع السهرة (ZAZA - ظاظا)"}
+          </span>
+        </button>
       </header>
 
       {/* ZAKA OLED Lounge Mode Status Strip + Live Heard Monitor */}
@@ -2013,7 +2177,8 @@ const speakEgyptian = useCallback(
             {zakaPhase === "mic_error" ? (
               <>
                 <span className="text-red-400 font-bold">
-                  ❌ [■] المايكروفون متوقف حالياً (تحقق من الصلاحية أو رابط HTTPS)
+                  ❌ [■] المايكروفون متوقف حالياً (تحقق من الصلاحية أو رابط
+                  HTTPS)
                 </span>
                 <button
                   type="button"
@@ -2026,7 +2191,8 @@ const speakEgyptian = useCallback(
             ) : zakaPhase === "disarmed" ? (
               <>
                 <span className="text-amber-300 font-bold">
-                  🛡️ [■] توقف الاستماع التلقائي بعد 10 دقائق خمول لحماية الخصوصية
+                  🛡️ [■] توقف الاستماع التلقائي بعد 10 دقائق خمول لحماية
+                  الخصوصية
                 </span>
                 <button
                   type="button"
@@ -2038,12 +2204,17 @@ const speakEgyptian = useCallback(
               </>
             ) : zakaPhase === "capturing" ? (
               <span className="text-teal-300 font-bold">
-                🎙️ [●] سمعتك يا باشا! قول أمرك خلال 6 ثوانٍ... (إرسال تلقائي بعد 2.2 ث صمت)
+                🎙️ [●] سمعتك يا باشا! قول أمرك خلال 6 ثوانٍ... (إرسال تلقائي بعد
+                2.2 ث صمت)
               </span>
             ) : (
               <span className="text-zinc-300">
-                🌙 [{isListening ? "● المايك نشط" : "… جاري تهيئة المايك"}] | نادي بـ{" "}
-                <strong className="text-amber-300">«يا ظاظا / زازا / ZAZA»</strong> متبوعاً بأمرك أو انتظر الرد
+                🌙 [{isListening ? "● المايك نشط" : "… جاري تهيئة المايك"}] |
+                نادي بـ{" "}
+                <strong className="text-amber-300">
+                  «يا ظاظا / زازا / ZAZA»
+                </strong>{" "}
+                متبوعاً بأمرك أو انتظر الرد
               </span>
             )}
           </div>
@@ -2234,8 +2405,10 @@ const speakEgyptian = useCallback(
                 aria-label="تشخيص المسار والأداة"
               >
                 <span className="px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-700 text-zinc-200 max-w-full truncate">
-                  [🎙️ {msg.debugTrace.heardText || "—"} ◄ 📦 {msg.debugTrace.domain || "chat"} ◄ 🤖{" "}
-                  {msg.debugTrace.model || "—"} ◄ 🪙 {msg.debugTrace.tokens ?? 0} توكن
+                  [🎙️ {msg.debugTrace.heardText || "—"} ◄ 📦{" "}
+                  {msg.debugTrace.domain || "chat"} ◄ 🤖{" "}
+                  {msg.debugTrace.model || "—"} ◄ 🪙{" "}
+                  {msg.debugTrace.tokens ?? 0} توكن
                   {typeof msg.debugTrace.latencyMs === "number"
                     ? ` ◄ ⏱ ${msg.debugTrace.latencyMs} مللي ثانية (${(msg.debugTrace.latencyMs / 1000).toFixed(1)} ث)`
                     : ""}
@@ -2347,7 +2520,9 @@ const speakEgyptian = useCallback(
                   className="inline-block w-2.5 h-2.5 rounded-sm bg-green-500 shrink-0"
                   aria-hidden="true"
                 />
-                <span>🎙️ استماع مستمر — خُد نفسك (يُرسل بعد 2.2 ثانية صمت)</span>
+                <span>
+                  🎙️ استماع مستمر — خُد نفسك (يُرسل بعد 2.2 ثانية صمت)
+                </span>
               </div>
             </div>
 
@@ -2439,7 +2614,9 @@ const speakEgyptian = useCallback(
           <button
             type="button"
             onClick={toggleListening}
-            disabled={isStreaming || isTranscribing || (isZakaMode && !speechSupported)}
+            disabled={
+              isStreaming || isTranscribing || (isZakaMode && !speechSupported)
+            }
             className={`min-h-11 min-w-11 px-2.5 rounded-xl flex items-center justify-center shrink-0 border-2 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 disabled:opacity-40 ${
               isActivelyCapturingVoice
                 ? "bg-red-600 hover:bg-red-500 text-white border-red-300 animate-pulse"
@@ -2486,7 +2663,9 @@ const speakEgyptian = useCallback(
             </div>
           )}
           {isTranscribing && (
-            <span className="text-xs text-zinc-300 self-center shrink-0">جاري التفريغ…</span>
+            <span className="text-xs text-zinc-300 self-center shrink-0">
+              جاري التفريغ…
+            </span>
           )}
 
           {/* Auto-Expanding 1-to-3 Line Textarea */}
