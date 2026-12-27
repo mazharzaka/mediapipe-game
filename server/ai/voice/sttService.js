@@ -4,7 +4,7 @@ export const STT_LANGUAGE = 'ar';
 export const GROQ_STT_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 
 export const DEFAULT_DICTIONARY_PROMPT =
-  'كروم، يوتيوب، النوت باد، الرسام، الآلة الحاسبة، افتح، اقفل، صوت، وطي، علي، اكتم';
+  'زازا، ظاظا، كروم، يوتيوب، النوت باد، الرسام، الآلة الحاسبة، افتح، اقفل، صوت، وطي، علي، اكتم، سكرين شوت، الديسكتوب، الداونلودز، المستندات، دقة الشاشة، النافذة، كبر، صغر، يمين، شمال، PDF، حالة الجهاز، الرامات، الوضع الليلي، السماعات، الهيدفون، فول سكرين';
 
 function extFromMime(mimeType = '') {
   if (mimeType.includes('ogg')) return 'ogg';
