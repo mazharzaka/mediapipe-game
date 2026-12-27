@@ -337,7 +337,6 @@ export default function AiAgentTab() {
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -369,7 +368,6 @@ export default function AiAgentTab() {
           const text = await transcribeAudioBlob(blob);
           const fallbackLive = (inputRef.current?.value || "").trim();
           if (!text) {
-            setSpeechError("⚠️ لم يتم التقاط كلام واضح. حاول مرة أخرى.");
             if (mode === "send" && fallbackLive) {
               handleSendMessageRef.current?.(fallbackLive);
             } else if (!fallbackLive) {
@@ -378,20 +376,17 @@ export default function AiAgentTab() {
           } else if (mode === "send") {
             handleSendMessageRef.current?.(text);
           } else if (!userEditedRef.current) {
-            const current = (inputRef.current?.value || "").trim();
-            if (!current) {
-              if (!fallbackLive) {
-                setInputText(text);
-              } else if (current !== text.trim()) {
-              } else if (fallbackLive !== text.trim()) {
-                setWhisperSuggestion(text);
-              }
+            if (!fallbackLive) {
+              setInputText(text);
+            } else if (fallbackLive !== text.trim()) {
+              setWhisperSuggestion(text);
             }
-          } catch (_) {
-            setSpeechError("⚠️ فشل تحويل الصوت لنص.");
-          } finally {
-            setIsManualRecording(false);
           }
+        } catch (_) {
+          setSpeechError("⚠️ فشل تحويل الصوت لنص.");
+        } finally {
+          setIsManualRecording(false);
+        }
         };
         mediaRecorderRef.current = recorder;
         recorder.start();
@@ -2682,43 +2677,41 @@ export default function AiAgentTab() {
             </button>
 
             {isManualRecording && (
-              <div className="flex items-center gap-1 shrink-0 self-center">
-                <div className="flex items-center gap-1.5 shrink-0 self-center">
-                  <div
-                    className="flex items-end gap-0.5 h-4 px-1"
-                    aria-label="مستوى صوت المايكروفون"
-                    title={`مستوى الصوت: ${micLevel}%`}
-                  >
-                    {[0.25, 0.55, 0.85, 0.45].map((scale, barIdx) => {
-                      const hPx = Math.max(3, Math.round((Math.max(8, micLevel) / 100) * 16 * scale));
-                      return (
-                        <span
-                          key={barIdx}
-                          style={{ height: `${hPx}px` }}
-                          className={`w-1 rounded-full transition-all duration-75 ${micLevel > 12 ? "bg-teal-400" : "bg-zinc-600"
-                            }`}
-                        />
-                      );
-                    })}
-                  </div>
-                  <span
-                    className="text-xs font-mono text-red-400 px-1.5 tabular-nums"
-                    className="text-xs font-mono text-red-400 px-1 tabular-nums"
-                    aria-label="مدة التسجيل"
-                  >
-                    {formatRecordTime(manualRecordSeconds)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => stopManualRecording("cancel")}
-                    className="min-h-8 min-w-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-600 flex items-center justify-center text-sm font-bold"
-                    aria-label="إلغاء التسجيل"
-                    title="إلغاء التسجيل"
-                  >
-                    ×
-                  </button>
+              <div className="flex items-center gap-1.5 shrink-0 self-center">
+                <div
+                  className="flex items-end gap-0.5 h-4 px-1"
+                  aria-label="مستوى صوت المايكروفون"
+                  title={`مستوى الصوت: ${micLevel}%`}
+                >
+                  {[0.25, 0.55, 0.85, 0.45].map((scale, barIdx) => {
+                    const hPx = Math.max(3, Math.round((Math.max(8, micLevel) / 100) * 16 * scale));
+                    return (
+                      <span
+                        key={barIdx}
+                        style={{ height: `${hPx}px` }}
+                        className={`w-1 rounded-full transition-all duration-75 ${micLevel > 12 ? "bg-teal-400" : "bg-zinc-600"
+                          }`}
+                      />
+                    );
+                  })}
                 </div>
-          )}
+                <span
+                  className="text-xs font-mono text-red-400 px-1 tabular-nums"
+                  aria-label="مدة التسجيل"
+                >
+                  {formatRecordTime(manualRecordSeconds)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => stopManualRecording("cancel")}
+                  className="min-h-8 min-w-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 border border-zinc-600 flex items-center justify-center text-sm font-bold"
+                  aria-label="إلغاء التسجيل"
+                  title="إلغاء التسجيل"
+                >
+                  ×
+                </button>
+              </div>
+            )}
                 {isTranscribing && (
                   <span className="text-xs text-zinc-300 self-center shrink-0">جاري التفريغ…</span>
                 )}
