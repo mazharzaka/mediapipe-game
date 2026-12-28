@@ -122,14 +122,34 @@ export default function AiAgentTab() {
   const audioChunksRef = useRef([]);
   const audioUnlockedRef = useRef(false);
   const sharedAudioCtxRef = useRef(null);
+  const activeObjectUrlRef = useRef(null);
+  const [audioBlocked, setAudioBlocked] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [whisperSuggestion, setWhisperSuggestion] = useState("");
   const [lightboxShot, setLightboxShot] = useState(null);
   const userEditedRef = useRef(false);
 
+  const stopAndResetAudio = useCallback(() => {
+    if (!unlockedAudioRef.current) {
+      unlockedAudioRef.current = new Audio();
+    }
+    const audio = unlockedAudioRef.current;
+    try {
+      audio.pause();
+      audio.currentTime = 0;
+    } catch (_) {}
+    if (activeObjectUrlRef.current) {
+      try {
+        URL.revokeObjectURL(activeObjectUrlRef.current);
+      } catch (_) {}
+      activeObjectUrlRef.current = null;
+    }
+    return audio;
+  }, []);
+
   const unlockAudio = useCallback(() => {
-    if (audioUnlockedRef.current || typeof window === "undefined") return;
+    if (typeof window === "undefined") return;
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (AudioCtx) {
@@ -139,15 +159,38 @@ export default function AiAgentTab() {
         if (sharedAudioCtxRef.current.state === "suspended") {
           sharedAudioCtxRef.current.resume().catch(() => {});
         }
-        const buffer = sharedAudioCtxRef.current.createBuffer(1, 1, 22050);
-        const source = sharedAudioCtxRef.current.createBufferSource();
-        source.buffer = buffer;
-        source.connect(sharedAudioCtxRef.current.destination);
-        source.start(0);
+        if (!audioUnlockedRef.current) {
+          const buffer = sharedAudioCtxRef.current.createBuffer(1, 1, 22050);
+          const source = sharedAudioCtxRef.current.createBufferSource();
+          source.buffer = buffer;
+          source.connect(sharedAudioCtxRef.current.destination);
+          source.start(0);
+        }
+      }
+
+      if (!unlockedAudioRef.current) {
+        unlockedAudioRef.current = new Audio();
+      }
+      if (!audioUnlockedRef.current || audioBlocked) {
+        const audio = unlockedAudioRef.current;
+        audio.src =
+          "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+        const playPromise = audio.play();
+        if (playPromise && typeof playPromise.then === "function") {
+          playPromise
+            .then(() => {
+              audio.pause();
+              audio.currentTime = 0;
+              audioUnlockedRef.current = true;
+              setAudioBlocked(false);
+            })
+            .catch(() => {});
+        }
       }
       audioUnlockedRef.current = true;
+      setAudioBlocked(false);
     } catch (_) {}
-  }, []);
+  }, [audioBlocked]);
 
   useEffect(() => {
     const onFirstGesture = () => unlockAudio();
@@ -614,17 +657,17 @@ export default function AiAgentTab() {
       if (!cleanText) return;
 
       try {
-        if (currentAudioRef.current) {
-          currentAudioRef.current.pause();
-          currentAudioRef.current.src = "";
-          currentAudioRef.current = null;
-        }
+        stopAndResetAudio();
+        currentAudioRef.current = null;
         window.speechSynthesis.cancel();
       } catch (_) {}
 
       const fallbackSpeak = () => {
         if (typeof window === "undefined" || !("speechSynthesis" in window))
           return;
+        try {
+          window.speechSynthesis.cancel();
+        } catch (_) {}
         const utterance = new SpeechSynthesisUtterance(cleanText);
         utterance.lang = "ar-EG";
         utterance.pitch = 1.0;
@@ -649,20 +692,41 @@ export default function AiAgentTab() {
       };
 
       const playAudioSrc = async (src, revokeUrl = null) => {
-        const audio = unlockedAudioRef.current || new Audio();
-        unlockedAudioRef.current = audio;
+        const audio = stopAndResetAudio();
+        if (revokeUrl) {
+          activeObjectUrlRef.current = revokeUrl;
+        }
         currentAudioRef.current = audio;
         audio.src = src;
         audio.onended = () => {
-          if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+          if (activeObjectUrlRef.current === revokeUrl && revokeUrl) {
+            URL.revokeObjectURL(revokeUrl);
+            activeObjectUrlRef.current = null;
+          }
           currentAudioRef.current = null;
         };
         audio.onerror = () => {
-          if (revokeUrl) URL.revokeObjectURL(revokeUrl);
+          if (activeObjectUrlRef.current === revokeUrl && revokeUrl) {
+            URL.revokeObjectURL(revokeUrl);
+            activeObjectUrlRef.current = null;
+          }
           currentAudioRef.current = null;
           fallbackSpeak();
         };
-        await audio.play();
+        await audio.play().catch((err) => {
+          if (err?.name === "NotAllowedError") {
+            console.warn(
+              "[TTS Audio] Autoplay blocked (NotAllowedError). User gesture required.",
+              err,
+            );
+            setAudioBlocked(true);
+          } else if (err?.name === "AbortError") {
+            console.warn("[TTS Audio] Playback aborted (AbortError).", err);
+          } else {
+            console.warn("[TTS Audio] play() failed:", err);
+          }
+          throw err;
+        });
       };
 
       try {
@@ -1143,13 +1207,25 @@ export default function AiAgentTab() {
       }, 6000);
 
       try {
-        const audio = unlockedAudioRef.current || new Audio();
-        unlockedAudioRef.current = audio;
+        const audio = stopAndResetAudio();
         if (options.audioBase64) {
           audio.src = `data:audio/mpeg;base64,${options.audioBase64}`;
           audio.onended = () => resumeAfterSpeech();
           audio.onerror = () => resumeAfterSpeech();
-          await audio.play();
+          await audio.play().catch((err) => {
+            if (err?.name === "NotAllowedError") {
+              console.warn(
+                "[ZAZA TTS] Autoplay blocked (NotAllowedError).",
+                err,
+              );
+              setAudioBlocked(true);
+            } else if (err?.name === "AbortError") {
+              console.warn("[ZAZA TTS] Playback aborted (AbortError).", err);
+            } else {
+              console.warn("[ZAZA TTS] play() failed:", err);
+            }
+            throw err;
+          });
           return;
         }
 
@@ -1163,16 +1239,33 @@ export default function AiAgentTab() {
         if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
+        activeObjectUrlRef.current = url;
         audio.src = url;
         audio.onended = () => {
-          URL.revokeObjectURL(url);
+          if (activeObjectUrlRef.current === url) {
+            URL.revokeObjectURL(url);
+            activeObjectUrlRef.current = null;
+          }
           resumeAfterSpeech();
         };
         audio.onerror = () => {
-          URL.revokeObjectURL(url);
+          if (activeObjectUrlRef.current === url) {
+            URL.revokeObjectURL(url);
+            activeObjectUrlRef.current = null;
+          }
           resumeAfterSpeech();
         };
-        await audio.play();
+        await audio.play().catch((err) => {
+          if (err?.name === "NotAllowedError") {
+            console.warn("[ZAZA TTS] Autoplay blocked (NotAllowedError).", err);
+            setAudioBlocked(true);
+          } else if (err?.name === "AbortError") {
+            console.warn("[ZAZA TTS] Playback aborted (AbortError).", err);
+          } else {
+            console.warn("[ZAZA TTS] play() failed:", err);
+          }
+          throw err;
+        });
         return;
       } catch (err) {
         console.warn("[ZAZA TTS Fetch Fallback]:", err?.message || err);
@@ -1795,26 +1888,12 @@ export default function AiAgentTab() {
 
   // Unlock Chrome audio autoplay & Web Speech API inside user gesture (mic/send click)
   const unlockAudioPlayback = () => {
+    unlockAudio();
     try {
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.speak(new SpeechSynthesisUtterance(""));
       }
-      if (!unlockedAudioRef.current) {
-        unlockedAudioRef.current = new Audio();
-      }
-      const audio = unlockedAudioRef.current;
-      audio.src =
-        "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
-      const playPromise = audio.play();
-      if (playPromise && typeof playPromise.then === "function") {
-        playPromise
-          .then(() => {
-            audio.pause();
-            audio.currentTime = 0;
-          })
-          .catch(() => {});
-      }
-      currentAudioRef.current = audio;
+      currentAudioRef.current = unlockedAudioRef.current;
     } catch (_) {}
   };
 
@@ -2172,6 +2251,18 @@ export default function AiAgentTab() {
         >
           <span aria-hidden="true">{isMuted ? "🔇" : "🔊"}</span>
         </button>
+
+        {audioBlocked && (
+          <button
+            type="button"
+            onClick={unlockAudio}
+            className="min-h-11 px-2.5 py-1 rounded-xl flex items-center gap-1 font-bold text-xs border-2 bg-amber-600 hover:bg-amber-500 text-white border-amber-400 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 animate-pulse"
+            title="المتصفح حجب تشغيل الصوت تلقائياً — اضغط لتفعيل الصوت"
+          >
+            <span aria-hidden="true">🔊</span>
+            <span>تفعيل الصوت</span>
+          </button>
+        )}
 
         <button
           type="button"
