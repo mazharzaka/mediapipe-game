@@ -1257,7 +1257,10 @@ export default function AiAgentTab() {
         };
         await audio.play().catch((err) => {
           if (err?.name === "NotAllowedError") {
-            console.warn("[ZAZA TTS] Autoplay blocked (NotAllowedError).", err);
+            console.warn(
+              "[ZAZA TTS] Autoplay blocked (NotAllowedError).",
+              err,
+            );
             setAudioBlocked(true);
           } else if (err?.name === "AbortError") {
             console.warn("[ZAZA TTS] Playback aborted (AbortError).", err);
