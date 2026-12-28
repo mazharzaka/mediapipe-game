@@ -188,9 +188,8 @@ export default function AiAgentTab() {
         }
       }
       audioUnlockedRef.current = true;
-      setAudioBlocked(false);
     } catch (_) {}
-  }, [audioBlocked]);
+  }, []);
 
   useEffect(() => {
     const onFirstGesture = () => unlockAudio();
@@ -244,8 +243,9 @@ export default function AiAgentTab() {
   const manualStreamRef = useRef(null);
   const manualRecordTimerRef = useRef(null);
   const manualRecognitionRef = useRef(null);
-  const manualBaseTextRef = useRef("");
-  const manualLiveTextRef = useRef("");
+  const manualAudioCtxRef = useRef(null);
+  const manualSourceRef = useRef(null);
+  const manualLevelRafRef = useRef(null);
 
   const MAX_MANUAL_RECORD_SECONDS = 120;
 
@@ -263,24 +263,144 @@ export default function AiAgentTab() {
   };
 
   const stopManualSpeechPreview = () => {
-    try {
-      manualRecognitionRef.current?.abort();
-    } catch (_) {}
+    const rec = manualRecognitionRef.current;
     manualRecognitionRef.current = null;
+    if (rec) {
+      try {
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        rec.stop();
+      } catch (_) {
+        try {
+          rec.abort();
+        } catch (__) {}
+      }
+    }
+  };
+
+  const stopManualLevelMeter = () => {
+    if (manualLevelRafRef.current) {
+      cancelAnimationFrame(manualLevelRafRef.current);
+      manualLevelRafRef.current = null;
+    }
+    try {
+      manualSourceRef.current?.disconnect();
+    } catch (_) {}
+    manualSourceRef.current = null;
+    if (manualAudioCtxRef.current) {
+      try {
+        if (manualAudioCtxRef.current.state !== "closed") {
+          manualAudioCtxRef.current.close().catch(() => {});
+        }
+      } catch (_) {}
+      manualAudioCtxRef.current = null;
+    }
+    setMicLevel(0);
+  };
+
+  const startManualLevelMeter = (stream) => {
+    stopManualLevelMeter();
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx || !stream) return;
+      const ctx = new AudioCtx();
+      if (ctx.state === "suspended") {
+        ctx.resume().catch(() => {});
+      }
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+      const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+      manualAudioCtxRef.current = ctx;
+      manualSourceRef.current = source;
+
+      const tick = () => {
+        if (!manualAudioCtxRef.current) return;
+        analyser.getByteTimeDomainData(dataArray);
+        let sumSq = 0;
+        for (let i = 0; i < dataArray.length; i += 1) {
+          const norm = (dataArray[i] - 128) / 128;
+          sumSq += norm * norm;
+        }
+        const rms = Math.sqrt(sumSq / dataArray.length);
+        const level = Math.min(100, Math.round(rms * 320));
+        setMicLevel(level);
+        manualLevelRafRef.current = requestAnimationFrame(tick);
+      };
+      manualLevelRafRef.current = requestAnimationFrame(tick);
+    } catch (_) {}
+  };
+
+  const startManualSpeechPreview = () => {
+    stopManualSpeechPreview();
+    try {
+      const SpeechRecognition =
+        window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRecognition) return;
+      const rec = new SpeechRecognition();
+      rec.lang = "ar-EG";
+      rec.interimResults = true;
+      rec.continuous = true;
+
+      let committed = "";
+      rec.onresult = (event) => {
+        if (userEditedRef.current) return;
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+          const transcript = event.results[i]?.[0]?.transcript || "";
+          if (event.results[i].isFinal) {
+            committed = `${committed} ${transcript}`.trim();
+          } else {
+            interim += transcript;
+          }
+        }
+        const combined = `${committed} ${interim}`.trim();
+        if (combined && !userEditedRef.current) {
+          setInputText(combined);
+          if (inputRef.current) {
+            syncTextareaHeight(inputRef.current);
+          }
+        }
+      };
+      rec.onerror = () => {};
+      rec.onend = () => {
+        if (manualRecognitionRef.current === rec) {
+          manualRecognitionRef.current = null;
+        }
+      };
+      manualRecognitionRef.current = rec;
+      rec.start();
+    } catch (_) {
+      manualRecognitionRef.current = null;
+    }
   };
 
   const releaseManualStream = () => {
     clearManualRecordTimer();
     stopManualSpeechPreview();
+    stopManualLevelMeter();
     try {
       manualStreamRef.current?.getTracks().forEach((t) => t.stop());
     } catch (_) {}
     manualStreamRef.current = null;
   };
 
-  // Manual mic: Hybrid (SpeechRecognition live preview + MediaRecorder -> /api/zaza/transcribe).
+  // Manual mic: MediaRecorder -> /api/zaza/transcribe (Groq Whisper). No auto-send on silence.
+  useEffect(() => {
+    return () => {
+      stopManualSpeechPreview();
+      releaseManualStream();
+    };
+  }, []);
+
+  // Manual mic: MediaRecorder -> /api/zaza/transcribe (Groq Whisper) + parallel SpeechRecognition live preview.
   const startManualRecording = async () => {
     if (isManualRecording || isTranscribing) return;
+    userEditedRef.current = false;
+    setWhisperSuggestion("");
     setSpeechError("");
     const insecureMsg = getInsecureOriginWarning();
     if (insecureMsg) {
@@ -295,10 +415,13 @@ export default function AiAgentTab() {
       return;
     }
     try {
-      manualBaseTextRef.current = inputText.trim();
-      manualLiveTextRef.current = "";
-
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       manualStreamRef.current = stream;
       const mime = [
         "audio/webm;codecs=opus",
@@ -320,86 +443,40 @@ export default function AiAgentTab() {
         });
         audioChunksRef.current = [];
         mediaRecorderRef.current = null;
-        stopManualSpeechPreview();
         releaseManualStream();
+        setManualRecordSeconds(0);
         if (mode === "cancel") {
-          setInputText(manualBaseTextRef.current);
-          setManualRecordSeconds(0);
           setIsManualRecording(false);
           return;
         }
         try {
-          const whisperText = await transcribeAudioBlob(blob);
-          const liveText = manualLiveTextRef.current.trim();
-          const chosenText = whisperText || liveText;
-          if (!chosenText) {
-            setSpeechError("⚠️ لم يتم التقاط كلام واضح. حاول مرة أخرى.");
+          const text = await transcribeAudioBlob(blob);
+          const fallbackLive = (inputRef.current?.value || "").trim();
+          if (!text) {
+            if (mode === "send" && fallbackLive) {
+              handleSendMessageRef.current?.(fallbackLive);
+            } else if (!fallbackLive) {
+              setSpeechError("⚠️ لم يتم التقاط كلام واضح. حاول مرة أخرى.");
+            }
           } else if (mode === "send") {
             handleSendMessageRef.current?.(text);
           } else if (!userEditedRef.current) {
-            const current = (inputRef.current?.value || "").trim();
-            if (!current) {
+            if (!fallbackLive) {
               setInputText(text);
-            } else if (current !== text.trim()) {
+            } else if (fallbackLive !== text.trim()) {
               setWhisperSuggestion(text);
             }
           }
         } catch (_) {
-          const liveText = manualLiveTextRef.current.trim();
-          if (liveText) {
-            const combined = manualBaseTextRef.current
-              ? `${manualBaseTextRef.current} ${liveText}`
-              : liveText;
-            if (mode === "send") {
-              handleSendMessageRef.current?.(combined);
-            } else {
-              setInputText(combined);
-            }
-          } else {
-            setSpeechError("⚠️ فشل تحويل الصوت لنص.");
-          }
+          setSpeechError("⚠️ فشل تحويل الصوت لنص.");
         } finally {
-          stopManualSpeechPreview();
-          releaseManualStream();
-          setManualRecordSeconds(0);
           setIsManualRecording(false);
         }
       };
       mediaRecorderRef.current = recorder;
       recorder.start();
-
-      // Live preview via SpeechRecognition (optional; MediaRecorder works alone if unsupported)
-      const SpeechRec =
-        window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (SpeechRec) {
-        try {
-          const rec = new SpeechRec();
-          rec.lang = "ar-EG";
-          rec.interimResults = true;
-          rec.continuous = true;
-          rec.onresult = (event) => {
-            let transcript = "";
-            for (let i = 0; i < event.results.length; i += 1) {
-              transcript += event.results[i][0]?.transcript || "";
-            }
-            const live = transcript.replace(/\s+/g, " ").trim();
-            manualLiveTextRef.current = live;
-            if (live) {
-              setInputText(
-                manualBaseTextRef.current
-                  ? `${manualBaseTextRef.current} ${live}`
-                  : live,
-              );
-            }
-          };
-          rec.onerror = () => {};
-          rec.start();
-          manualRecognitionRef.current = rec;
-        } catch (_) {
-          manualRecognitionRef.current = null;
-        }
-      }
-
+      startManualLevelMeter(stream);
+      startManualSpeechPreview();
       setManualRecordSeconds(0);
       setIsManualRecording(true);
       clearManualRecordTimer();
@@ -428,7 +505,6 @@ export default function AiAgentTab() {
   const stopManualRecording = (mode = "review") => {
     manualStopModeRef.current = mode;
     clearManualRecordTimer();
-    stopManualSpeechPreview();
     const rec = mediaRecorderRef.current;
     try {
       if (rec && rec.state !== "inactive") {
@@ -657,17 +733,17 @@ export default function AiAgentTab() {
       if (!cleanText) return;
 
       try {
-        stopAndResetAudio();
-        currentAudioRef.current = null;
+        if (currentAudioRef.current) {
+          currentAudioRef.current.pause();
+          currentAudioRef.current.src = "";
+          currentAudioRef.current = null;
+        }
         window.speechSynthesis.cancel();
       } catch (_) {}
 
       const fallbackSpeak = () => {
         if (typeof window === "undefined" || !("speechSynthesis" in window))
           return;
-        try {
-          window.speechSynthesis.cancel();
-        } catch (_) {}
         const utterance = new SpeechSynthesisUtterance(cleanText);
         utterance.lang = "ar-EG";
         utterance.pitch = 1.0;
@@ -692,41 +768,20 @@ export default function AiAgentTab() {
       };
 
       const playAudioSrc = async (src, revokeUrl = null) => {
-        const audio = stopAndResetAudio();
-        if (revokeUrl) {
-          activeObjectUrlRef.current = revokeUrl;
-        }
+        const audio = unlockedAudioRef.current || new Audio();
+        unlockedAudioRef.current = audio;
         currentAudioRef.current = audio;
         audio.src = src;
         audio.onended = () => {
-          if (activeObjectUrlRef.current === revokeUrl && revokeUrl) {
-            URL.revokeObjectURL(revokeUrl);
-            activeObjectUrlRef.current = null;
-          }
+          if (revokeUrl) URL.revokeObjectURL(revokeUrl);
           currentAudioRef.current = null;
         };
         audio.onerror = () => {
-          if (activeObjectUrlRef.current === revokeUrl && revokeUrl) {
-            URL.revokeObjectURL(revokeUrl);
-            activeObjectUrlRef.current = null;
-          }
+          if (revokeUrl) URL.revokeObjectURL(revokeUrl);
           currentAudioRef.current = null;
           fallbackSpeak();
         };
-        await audio.play().catch((err) => {
-          if (err?.name === "NotAllowedError") {
-            console.warn(
-              "[TTS Audio] Autoplay blocked (NotAllowedError). User gesture required.",
-              err,
-            );
-            setAudioBlocked(true);
-          } else if (err?.name === "AbortError") {
-            console.warn("[TTS Audio] Playback aborted (AbortError).", err);
-          } else {
-            console.warn("[TTS Audio] play() failed:", err);
-          }
-          throw err;
-        });
+        await audio.play();
       };
 
       try {
@@ -1207,25 +1262,13 @@ export default function AiAgentTab() {
       }, 6000);
 
       try {
-        const audio = stopAndResetAudio();
+        const audio = unlockedAudioRef.current || new Audio();
+        unlockedAudioRef.current = audio;
         if (options.audioBase64) {
           audio.src = `data:audio/mpeg;base64,${options.audioBase64}`;
           audio.onended = () => resumeAfterSpeech();
           audio.onerror = () => resumeAfterSpeech();
-          await audio.play().catch((err) => {
-            if (err?.name === "NotAllowedError") {
-              console.warn(
-                "[ZAZA TTS] Autoplay blocked (NotAllowedError).",
-                err,
-              );
-              setAudioBlocked(true);
-            } else if (err?.name === "AbortError") {
-              console.warn("[ZAZA TTS] Playback aborted (AbortError).", err);
-            } else {
-              console.warn("[ZAZA TTS] play() failed:", err);
-            }
-            throw err;
-          });
+          await audio.play();
           return;
         }
 
@@ -1239,36 +1282,16 @@ export default function AiAgentTab() {
         if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
-        activeObjectUrlRef.current = url;
         audio.src = url;
         audio.onended = () => {
-          if (activeObjectUrlRef.current === url) {
-            URL.revokeObjectURL(url);
-            activeObjectUrlRef.current = null;
-          }
+          URL.revokeObjectURL(url);
           resumeAfterSpeech();
         };
         audio.onerror = () => {
-          if (activeObjectUrlRef.current === url) {
-            URL.revokeObjectURL(url);
-            activeObjectUrlRef.current = null;
-          }
+          URL.revokeObjectURL(url);
           resumeAfterSpeech();
         };
-        await audio.play().catch((err) => {
-          if (err?.name === "NotAllowedError") {
-            console.warn(
-              "[ZAZA TTS] Autoplay blocked (NotAllowedError).",
-              err,
-            );
-            setAudioBlocked(true);
-          } else if (err?.name === "AbortError") {
-            console.warn("[ZAZA TTS] Playback aborted (AbortError).", err);
-          } else {
-            console.warn("[ZAZA TTS] play() failed:", err);
-          }
-          throw err;
-        });
+        await audio.play();
         return;
       } catch (err) {
         console.warn("[ZAZA TTS Fetch Fallback]:", err?.message || err);
@@ -1891,12 +1914,26 @@ export default function AiAgentTab() {
 
   // Unlock Chrome audio autoplay & Web Speech API inside user gesture (mic/send click)
   const unlockAudioPlayback = () => {
-    unlockAudio();
     try {
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         window.speechSynthesis.speak(new SpeechSynthesisUtterance(""));
       }
-      currentAudioRef.current = unlockedAudioRef.current;
+      if (!unlockedAudioRef.current) {
+        unlockedAudioRef.current = new Audio();
+      }
+      const audio = unlockedAudioRef.current;
+      audio.src =
+        "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.then === "function") {
+        playPromise
+          .then(() => {
+            audio.pause();
+            audio.currentTime = 0;
+          })
+          .catch(() => {});
+      }
+      currentAudioRef.current = audio;
     } catch (_) {}
   };
 
@@ -2254,18 +2291,6 @@ export default function AiAgentTab() {
         >
           <span aria-hidden="true">{isMuted ? "🔇" : "🔊"}</span>
         </button>
-
-        {audioBlocked && (
-          <button
-            type="button"
-            onClick={unlockAudio}
-            className="min-h-11 px-2.5 py-1 rounded-xl flex items-center gap-1 font-bold text-xs border-2 bg-amber-600 hover:bg-amber-500 text-white border-amber-400 transition-colors duration-150 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-amber-400 animate-pulse"
-            title="المتصفح حجب تشغيل الصوت تلقائياً — اضغط لتفعيل الصوت"
-          >
-            <span aria-hidden="true">🔊</span>
-            <span>تفعيل الصوت</span>
-          </button>
-        )}
 
         <button
           type="button"
@@ -2811,9 +2836,30 @@ export default function AiAgentTab() {
           </button>
 
           {isManualRecording && (
-            <div className="flex items-center gap-1 shrink-0 self-center">
+            <div className="flex items-center gap-1.5 shrink-0 self-center">
+              <div
+                className="flex items-end gap-0.5 h-4 px-1"
+                aria-label="مستوى صوت المايكروفون"
+                title={`مستوى الصوت: ${micLevel}%`}
+              >
+                {[0.25, 0.55, 0.85, 0.45].map((scale, barIdx) => {
+                  const hPx = Math.max(
+                    3,
+                    Math.round((Math.max(8, micLevel) / 100) * 16 * scale),
+                  );
+                  return (
+                    <span
+                      key={barIdx}
+                      style={{ height: `${hPx}px` }}
+                      className={`w-1 rounded-full transition-all duration-75 ${
+                        micLevel > 12 ? "bg-teal-400" : "bg-zinc-600"
+                      }`}
+                    />
+                  );
+                })}
+              </div>
               <span
-                className="text-xs font-mono text-red-400 px-1.5 tabular-nums"
+                className="text-xs font-mono text-red-400 px-1 tabular-nums"
                 aria-label="مدة التسجيل"
               >
                 {formatRecordTime(manualRecordSeconds)}
