@@ -2,8 +2,14 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
-import { getAlias } from "./memoryStore.js";
-import { hasConfirmedAppMatch } from "./tools/appLauncherTool.js";
+import {
+  getAlias,
+  getPendingAppSuggestion,
+  clearPendingAppSuggestion,
+  normalizeLookupText,
+} from "./memoryStore.js";
+import { hasConfirmedAppMatch, getAppAliasFromDb } from "./tools/appLauncherTool.js";
+import { getDesktopAndDownloadDirs } from "./tools/officeFileTools.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -266,12 +272,32 @@ function matchUserAliasCommand(lower) {
     if (aliasRow) {
       return buildAliasFastPathMatch(aliasRow);
     }
+    const appAliasRow = getAppAliasFromDb(candidate);
+    if (appAliasRow) {
+      return {
+        type: "appLauncher",
+        tool: "appLauncher",
+        args: { action: "open_app", app: appAliasRow.alias },
+        tokensUsed: 0,
+        reply: `فتحتلك ${appAliasRow.alias} يا باشا.`,
+      };
+    }
   }
 
-  // 3. Direct bare alias phrase if explicitly saved in user_aliases
+  // 3. Direct bare alias phrase if explicitly saved in user_aliases or app_aliases
   const directRow = getAlias(lower);
   if (directRow) {
     return buildAliasFastPathMatch(directRow);
+  }
+  const directAppAlias = getAppAliasFromDb(lower);
+  if (directAppAlias) {
+    return {
+      type: "appLauncher",
+      tool: "appLauncher",
+      args: { action: "open_app", app: directAppAlias.alias },
+      tokensUsed: 0,
+      reply: `فتحتلك ${directAppAlias.alias} يا باشا.`,
+    };
   }
 
   return null;
@@ -311,7 +337,10 @@ const VALID_INTERROGATIVE_REGEX =
   /(?:^|\s)(?:ايه|كام|كم|فين|امتي|امتا|ازاي|ليه|مين|هل|ماذا|متي|اين|كيف|بكام|سعر|نتيجه|اخبار|طقس|حاله|شايف|شغال|موجود|ولا\s+لا|what|how|where|when|who|why|which)(?=\s|$)/i;
 
 const VALID_SYSTEM_TARGET_REGEX =
-  /(?:^|\s)(?:ال)?(?:صوت|سماعه|سماعات|سبيكر|هيدفون|مايك|ميكروفون|فيديو|يوتيوب|جوجل|فيسبوك|فيس|واتساب|واتس|تيليجرام|تلجرام|لينكد|انستجرام|تويتر|جيت\s*هاب|نتفليكس|شات\s*جي\s*بي\s*تي|متصفح|كروم|ايدج|فايرفوكس|تاب|تبويب|صفحه|موقع|لينك|رابط|شاشه|شاشات|سكرين|لقطه|نافذه|ويندو|جهاز|كمبيوتر|حاسوب|لابتوب|ويندوز|سيستم|نظام|رام|رامات|معالج|بروسيسور|بروسيس|بطاريه|مساحه|بارتشن|بارتيشن|قرص|هارد|سله|مهملات|ريسايكل|شبكه|انترنت|نت|بنج|فلاش|ايبيهات|عمليه|تيرمنال|تيرمينال|ترمنال|بورت|كود|فيجوال|انتيجرافيتي|انتي\s*جرافيتي|انتي\s*جرافتي|حاسبه|نوتباد|نوت\s*باد|تاسك|مانجر|اعدادات|ملف|ملفات|فولدر|مجلد|شيت|اكسيل|خليه|ديسكتوب|مكتب|مستندات|دوكيومنتس|تنزيلات|داونلودز|داونلود|دونلود|صور|مكبر|عدسه|يمين|شمال|يسار|فوق|تحت|قدامك|قدامي|اول|تاني|ثاني|تالت|ثالث|بعده|قبله|ساعه|وقت|نوافذ|ماتش|ملخص|اغنيه|موسيقي|قران|سوره|فيلم|مسلسل|حلقه|حلقات|كورس|لعبه|توكنز|توكن|تقرير|تقارير|فاتوره|فواتير|ميزانيه|مرتبات|مصروفات|كرفان|بوك|تيست|ريستارت)(?=\s|$)|(?:\.(?:xlsx|xls|csv|pdf|txt|docx|doc|pptx|json|exe|md)\b)|(?:^|\s)(?:youtube|google|facebook|whatsapp|telegram|linkedin|github|chatgpt|chrome|browser|tab|screen|screenshot|display|window|desktop|minimize|maximize|restore|snap|documents|downloads|pictures|settings|excel|vscode|antigravity|terminal|cmd|powershell|calculator|calc|notepad|taskmgr|port|cpu|ram|disk|battery|ping|recycle|erp|mic|microphone)(?=\s|$)/i;
+  /(?:^|\s)(?:ال)?(?:صوت|سماعه|سماعات|سبيكر|هيدفون|مايك|ميكروفون|فيديو|يوتيوب|جوجل|فيسبوك|فيس|واتساب|واتس|تيليجرام|تلجرام|لينكد|انستجرام|تويتر|جيت\s*هاب|نتفليكس|شات\s*جي\s*بي\s*تي|متصفح|كروم|ايدج|فايرفوكس|تاب|تبويب|صفحه|موقع|لينك|رابط|شاشه|شاشات|سكرين|لقطه|نافذه|ويندو|جهاز|كمبيوتر|حاسوب|لابتوب|ويندوز|سيستم|نظام|رام|رامات|معالج|بروسيسور|بروسيس|بطاريه|مساحه|بارتشن|بارتيشن|قرص|هارد|سله|مهملات|ريسايكل|شبكه|انترنت|نت|بنج|فلاش|ايبيهات|عمليه|تيرمنال|تيرمينال|ترمنال|بورت|كود|فيجوال|انتيجرافيتي|انتي\s*جرافيتي|انتي\s*جرافتي|حاسبه|نوتباد|نوت\s*باد|تاسك|مانجر|اعدادات|ملف|ملفات|فولدر|مجلد|شيت|اكسيل|خليه|ديسكتوب|مكتب|مستندات|دوكيومنتس|تنزيلات|داونلودز|داونلود|دونلود|صور|مكبر|عدسه|يمين|شمال|يسار|فوق|تحت|قدامك|قدامي|اول|تاني|ثاني|تالت|ثالث|بعده|قبله|ساعه|وقت|نوافذ|ماتش|ماتشات|مباريات|مباراه|دولار|ذهب|دهب|يورو|ريال|ملخص|اغنيه|موسيقي|قران|سوره|فيلم|مسلسل|حلقه|حلقات|كورس|لعبه|توكنز|توكن|تقرير|تقارير|فاتوره|فواتير|ميزانيه|مرتبات|مصروفات|كرفان|بوك|تيست|ريستارت)(?=\s|$)|(?:\.(?:xlsx|xls|csv|pdf|txt|docx|doc|pptx|json|exe|md)\b)|(?:^|\s)(?:youtube|google|facebook|whatsapp|telegram|linkedin|github|chatgpt|chrome|browser|tab|screen|screenshot|display|window|desktop|minimize|maximize|restore|snap|documents|downloads|pictures|settings|excel|vscode|antigravity|terminal|cmd|powershell|calculator|calc|notepad|taskmgr|port|cpu|ram|disk|battery|ping|recycle|erp|mic|microphone)(?=\s|$)/i;
+
+const DISPLAY_MODE_ALLOW_REGEX =
+  /(?:^|\s)(?:كلون|كررها|كرر|ابسطها|وسعها|اكستند|اكستنت|السكندري|الثانيه|التانيه|الشاشتين|شاشتين|نفس\s+الحاجه|زي\s+بعض|extend|clone|duplicate|internal|external)(?=\s|$)/i;
 
 /**
  * Detects garbled, truncated, or meaningless microphone noise transcripts
@@ -319,10 +348,18 @@ const VALID_SYSTEM_TARGET_REGEX =
  * while preserving contextual commands ("خلاص اقفله", "اقفلها"), questions ("الساعة كام"),
  * and system/app/file directives.
  */
-export function isUnclearOrNoisySpeech(normalizedLower) {
+export function isUnclearOrNoisySpeech(normalizedLower, rawText = "") {
   if (!normalizedLower || typeof normalizedLower !== "string") return false;
   const text = normalizedLower.replace(/[ى]/g, "ي").replace(/\s+/g, " ").trim();
   if (!text) return false;
+
+  // Never reject questions ending with ? / ؟ or commands starting with open/play/search verbs
+  if (/[؟?]\s*$/.test(String(rawText || "").trim())) {
+    return false;
+  }
+  if (/^(?:افتح|شغل|ابحث|دور|سيرش|open|search|find)(?:\s|$)/i.test(text)) {
+    return false;
+  }
 
   // 1. Pure vocal filler sounds or single isolated character ("ط", "ممم", "اااه", "همم")
   if (
@@ -352,18 +389,19 @@ export function isUnclearOrNoisySpeech(normalizedLower) {
   const hasSystemTarget = VALID_SYSTEM_TARGET_REGEX.test(text);
   const isFrancoOrLatinCommand =
     words.length >= 2 && /[a-z]/i.test(text) && (/[2356789]/.test(text) || words.filter((w) => /^[a-z0-9]{2,}$/i.test(w)).length >= 2);
+  const isDisplayModeToken = DISPLAY_MODE_ALLOW_REGEX.test(text);
 
-  if (hasCommandVerb || hasInterrogative || hasSystemTarget || isFrancoOrLatinCommand) {
+  if (hasCommandVerb || hasInterrogative || hasSystemTarget || isFrancoOrLatinCommand || isDisplayModeToken) {
     return false;
   }
 
-  // 4. Ambiguous single word or very short phrase (<= 3 words, or <= 2 content words) with zero intent signals
-  const contentWords = words.filter((w) => !NOISE_STOP_PARTICLES.has(w));
-  if (words.length <= 3 || contentWords.length <= 2) {
-    return true;
+  // 4. Allow phrases with 2+ clear content words; only reject single-word / 0-1 content-word noise
+  const contentWords = words.filter((w) => !NOISE_STOP_PARTICLES.has(w) && w.length >= 2);
+  if (contentWords.length >= 2) {
+    return false;
   }
 
-  return false;
+  return true;
 }
 
 /**
@@ -397,8 +435,8 @@ export function normalizeFastPathText(rawText) {
 function matchSystemAdminFastPath(lower) {
   if (!lower) return null;
 
-  // 1. Lock Screen (immediate)
-  if (["اقفل الشاشه", "قفل الشاشه", "اعمل لوك", "لوك", "لوك الشاشه", "lock", "lock screen"].includes(lower)) {
+  // 1. Lock Screen (immediate - single source of truth in system_admin)
+  if (["اقفل الشاشه", "اقفل الشاشتين", "قفل الشاشه", "اعمل لوك", "لوك", "لوك الشاشه", "lock", "lock screen"].includes(lower)) {
     return {
       type: "system_admin",
       tool: "system_admin",
@@ -611,7 +649,7 @@ function matchFilesystemFastPath(lower) {
 
   // 2. List Downloads / Desktop / Documents
   const listDirMatch = lower.match(
-    /^(?:ايه\s+(?:اللي\s+)?في|افتحلي\s+ملفات|افتح\s+ملفات|وريني\s+(?:مجلد|فولدر|ملفات)?|اعرضلي\s+(?:مجلد|فولدر|ملفات)?|شوفلي\s+(?:مجلد|فولدر|ملفات)?|هاتلي\s+ملفات)\s+(الداونلودز|داونلودز|الداونلود|داونلود|الدونلود|دونلود|التنزيلات|تنزيلات|downloads|الديسكتوب|ديسكتوب|سطح\s+المكتب|desktop|المستندات|مستندات|الدوكيومنتس|دوكيومنتس|documents)$/i
+    /^(?:ايه\s+(?:اللي\s+)?في|افتحلي\s+ملفات|افتح\s+ملفات|وريني\s+(?:مجلد|فولدر|ملفات)?|اعرضلي\s+(?:مجلد|فولدر|ملفات)?|شوفلي\s+(?:مجلد|فولدر|ملفات)?|هاتلي\s+ملفات|ملفات|مجلد|فولدر)\s+(الداونلودز|داونلودز|الداونلود|داونلود|الدونلود|دونلود|التنزيلات|تنزيلات|downloads|الديسكتوب|ديسكتوب|سطح\s+المكتب|desktop|المستندات|مستندات|الدوكيومنتس|دوكيومنتس|documents)$/i
   );
   if (listDirMatch) {
     const rawTarget = listDirMatch[1].toLowerCase().trim();
@@ -668,12 +706,32 @@ function matchFilesystemFastPath(lower) {
 function matchScreenWorkspaceFastPath(lower) {
   if (!lower) return null;
 
+  // 1a. Open Screenshot (latest or specific)
+  const openShotMatch = lower.match(
+    /^(?:افتح|افتحلي|open)\s+(?:اخر\s+|احدث\s+|ال)?(?:سكرين\s*شوت|لقط[هة](?:\s+الشاش[هة])?|screenshot)(?:\s+(.+))?$/i
+  );
+  if (openShotMatch) {
+    const extra = (openShotMatch[1] || "").trim();
+    const args = { action: "open_screenshot" };
+    if (extra && !/^(?:الاخير[هة]?|الجديد[هة]?|last|latest)$/i.test(extra)) {
+      args.fileName = extra;
+    }
+    return {
+      type: "screen_workspace",
+      tool: "screen_workspace",
+      action: "open_screenshot",
+      args,
+      tokensUsed: 0,
+      reply: "جاري فتح لقطة الشاشة...",
+    };
+  }
+
   // 1. Screenshot
   if (
-    /^(?:خد|اعمل|ابعت|ابعتلي|ارسل|ارسللي|صور|وريني|هات|هاتلي)?\s*(?:لقطه\s*شاشه|لقطه\s*للشاشه|سكرين\s*شوت|سكرين|الشاشه|screenshot|take\s*(?:a\s*)?screenshot)$/i.test(
+    /^(?:خد|اعمل|ابعت|ابعتلي|ارسل|ارسللي|صور|وريني|هات|هاتلي)?\s*(?:لقطه|سكرين\s*شوت|سكرين|screenshot|take\s*(?:a\s*)?screenshot)$/i.test(
       lower
     ) &&
-    /(?:سكرين|صور\s*الشاشه|وريني\s*الشاشه|لقطه|screenshot)/i.test(lower)
+    /(?:سكرين|لقطه|screenshot)/i.test(lower)
   ) {
     return {
       type: "screen_workspace",
@@ -688,14 +746,12 @@ function matchScreenWorkspaceFastPath(lower) {
   // 2. Show Desktop / Minimize All
   if (
     [
-      "وريني الديسكتوب",
-      "وريني سطح المكتب",
       "اظهر سطح المكتب",
       "اظهر الديسكتوب",
+      "وريني الديسكتوب",
       "اخفي كل النوافذ",
       "نزل كل النوافذ",
       "صغر كل النوافذ",
-      "صغر كل حاجه",
       "show desktop",
       "minimize all",
     ].includes(lower)
@@ -711,7 +767,7 @@ function matchScreenWorkspaceFastPath(lower) {
   }
 
   // 3. Window Actions (maximize / minimize / restore / snap_left / snap_right)
-  if (["كبر الشاشه", "كبر النافذه", "كبر الويندو", "maximize", "maximize window"].includes(lower)) {
+  if (["كبر النافذه", "كبر الويندو", "maximize", "maximize window"].includes(lower)) {
     return {
       type: "screen_workspace",
       tool: "screen_workspace",
@@ -741,7 +797,7 @@ function matchScreenWorkspaceFastPath(lower) {
       reply: "رجّعتلك النافذة لوضعها الطبيعي.",
     };
   }
-  if (["هاتها يمين", "حطها يمين", "وديها يمين", "ثبتها يمين", "يمين الشاشه", "snap right"].includes(lower)) {
+  if (["هاتها يمين", "حطها يمين", "وديها يمين", "ثبتها يمين", "snap right"].includes(lower)) {
     return {
       type: "screen_workspace",
       tool: "screen_workspace",
@@ -752,7 +808,7 @@ function matchScreenWorkspaceFastPath(lower) {
     };
   }
   if (
-    ["هاتها شمال", "هاتها يسار", "حطها شمال", "وديها شمال", "ثبتها شمال", "شمال الشاشه", "يسار الشاشه", "snap left"].includes(
+    ["هاتها شمال", "هاتها يسار", "حطها شمال", "وديها شمال", "ثبتها شمال", "snap left"].includes(
       lower
     )
   ) {
@@ -766,9 +822,9 @@ function matchScreenWorkspaceFastPath(lower) {
     };
   }
 
-  // 4. Display Info
+  // 4. Display Info (explicit screen/display queries only; "ايه اللي مفتوح قدامي" goes to Vision)
   if (
-    /^(?:ايه\s+(?:اللي\s+)?مفتوح\s+قدامي|ايه\s+المفتوح\s+قدامي|دقه\s+الشاشه(?:\s+كام)?|كام\s+شاشه\s+متوصله|عدد\s+الشاشات(?:\s+كام)?|معلومات\s+الشاشه|display\s+info|screen\s+info)$/i.test(
+    /^(?:كام\s+شاشه\s+عندي|عندي\s+كام\s+شاشه|دقه\s+الشاشه|معلومات\s+الشاشه|display\s+info|screen\s+info)$/i.test(
       lower
     )
   ) {
@@ -782,6 +838,41 @@ function matchScreenWorkspaceFastPath(lower) {
     };
   }
 
+  // 5. Move window to primary / secondary monitor
+  const moveSecondaryMatch = lower.match(
+    /^(?:حط|انقل|ودي|هات|خلي)\s+(.+?)\s+(?:علي|على|الي|الى|ل)\s*(?:الشاشه\s+التانيه|الشاشه\s+الثانيه|الشاشه\s+الخارجيه|السكندري|secondary(?:\s+monitor)?)$/i
+  );
+  if (moveSecondaryMatch) {
+    const targetApp = moveSecondaryMatch[1].trim();
+    if (targetApp) {
+      return {
+        type: "screen_workspace",
+        tool: "screen_workspace",
+        action: "move_to_monitor",
+        args: { action: "move_to_monitor", targetApp, monitor: "secondary", maximize: true },
+        tokensUsed: 0,
+        reply: `جاري نقل ${targetApp} على الشاشة التانية...`,
+      };
+    }
+  }
+
+  const movePrimaryMatch = lower.match(
+    /^(?:حط|انقل|ودي|هات|خلي)\s+(.+?)\s+(?:علي|على|الي|الى|ل)\s*(?:شاشه\s+اللابتوب|الشاشه\s+الاساسيه|الشاشه\s+الرئيسيه|primary(?:\s+monitor)?)$/i
+  );
+  if (movePrimaryMatch) {
+    const targetApp = movePrimaryMatch[1].trim();
+    if (targetApp) {
+      return {
+        type: "screen_workspace",
+        tool: "screen_workspace",
+        action: "move_to_monitor",
+        args: { action: "move_to_monitor", targetApp, monitor: "primary", maximize: true },
+        tokensUsed: 0,
+        reply: `جاري نقل ${targetApp} على شاشة اللابتوب...`,
+      };
+    }
+  }
+
   return null;
 }
 
@@ -791,13 +882,65 @@ function matchScreenWorkspaceFastPath(lower) {
  * literal media/OS commands without consuming any Gemini or Groq API quota (< 10ms, 0 tokens).
  * Context-dependent or open colloquial phrases pass directly to the LLM with [Active Context].
  */
-export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
+export function matchZeroTokenFastPath(rawPrompt, options = {}) {
   if (!rawPrompt || typeof rawPrompt !== "string") return null;
   const rawTrimmed = rawPrompt.trim();
   if (!rawTrimmed) return null;
 
+  const sessionId = options?.sessionId || "default";
+  const rawWithoutWake = stripWakeWord(rawTrimmed) || rawTrimmed;
+
+  // 0. Direct save_alias on rawWithoutWake (preserves http://, C:\, and commas without LLM translation)
+  const rawSaveMatch =
+    rawWithoutWake.match(/^(?:احفظ|سجل|ضيف|أضف|اضف|ضف)\s+اختصار\s+(.+?)\s+(?:على|علي|الى|إلى)\s+(.+)$/i) ||
+    rawWithoutWake.match(/^(?:خلي|خلّي|خلى)\s+(.+?)\s+يفتح\s+(.+)$/i);
+  if (rawSaveMatch) {
+    const rawAliasPart = rawSaveMatch[1].trim();
+    const cleanPath = rawSaveMatch[2].trim().replace(/^["']+|["']+$/g, "").trim();
+    const aliasList = rawAliasPart
+      .split(/\s*[,،]\s*|\s+و\s+/)
+      .map((a) => normalizeLookupText(a))
+      .filter(Boolean);
+    if (aliasList.length > 0 && cleanPath) {
+      const joined = aliasList.map((a) => `"${a}"`).join("، ");
+      return {
+        type: "appLauncher",
+        tool: "appLauncher",
+        args: {
+          action: "save_alias",
+          alias: aliasList[0],
+          ...(aliasList.length > 1 ? { aliases: aliasList } : {}),
+          target_path: cleanPath,
+        },
+        tokensUsed: 0,
+        reply: `تم حفظ الاختصار ${joined} يا ريس.`,
+      };
+    }
+  }
+
   // 0a. Zero-Token Greeting & Wake-Word-Only Filter
   const rawNorm = normalizeFastPathText(rawTrimmed);
+
+  // Check pending app suggestion confirmation ("آه" / "ايوه" / "نعم" / "تمام" / "يس")
+  const pendingSuggestion = getPendingAppSuggestion(sessionId);
+  if (pendingSuggestion) {
+    if (/^(?:اه|ايوه|نعم|تمام|يس|ماشي|اوك|ok|yes|yeah)$/i.test(rawNorm)) {
+      return {
+        type: "appLauncher",
+        tool: "appLauncher",
+        args: {
+          action: "confirm_suggestion",
+          spokenName: pendingSuggestion.spokenName,
+          targetName: pendingSuggestion.targetName,
+          targetPath: pendingSuggestion.targetPath,
+          sessionId,
+        },
+        tokensUsed: 0,
+        reply: `فتحتلك ${pendingSuggestion.targetName}، وحفظت "${pendingSuggestion.spokenName}" عندك عشان المرة الجاية يفتح على طول.`,
+      };
+    }
+    clearPendingAppSuggestion(sessionId);
+  }
 
   if (
     rawNorm &&
@@ -868,7 +1011,7 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
   }
 
   // 0c. Noise / Unclear Speech Gate (0 tokens — blocks garbled mic inputs before Semantic Router)
-  if (isUnclearOrNoisySpeech(lower)) {
+  if (isUnclearOrNoisySpeech(lower, rawTrimmed)) {
     return {
       type: "unclear_speech",
       tokensUsed: 0,
@@ -962,26 +1105,39 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
     };
   }
 
-  // 3. Display Modes
-  if (["شغل الشاشه التانيه", "الشاشه التانيه فقط", "external display"].includes(lower)) {
-    return {
-      type: "mediaControl",
-      tool: "mediaControl",
-      args: { action: "display_mode", mode: "external" },
-      tokensUsed: 0,
-      reply: "جاري التحويل للشاشة الثانية...",
-    };
-  }
-  if (["خلي الشاشتين extend", "شغل الشاشتين extend", "توسيع الشاشه", "extend"].includes(lower)) {
-    return {
-      type: "mediaControl",
-      tool: "mediaControl",
-      args: { action: "display_mode", mode: "extend" },
-      tokensUsed: 0,
-      reply: "جاري تفعيل وضع التوسيع (Extend)...",
-    };
-  }
-  if (["شغل الشاشتين زي بعض", "كرر الشاشه", "clone", "duplicate"].includes(lower)) {
+  // 3. Display Modes (strict order: clone -> internal -> external -> extend; allows 1 trailing extra word)
+  const displayLeadPrefixRe = /^(?:(?:افتح|شغل|خلي|حول(?:\s+(?:على|علي|ل))?|اعمل)\s+)?/;
+  const matchesDisplayPhrases = (phrases) => {
+    const stripped = lower.replace(displayLeadPrefixRe, "");
+    const candidates = stripped && stripped !== lower ? [lower, stripped] : [lower];
+    for (const phrase of phrases) {
+      for (const candidate of candidates) {
+        if (candidate === phrase) return true;
+        if (candidate.startsWith(`${phrase} `)) {
+          const extra = candidate.slice(phrase.length + 1).trim();
+          if (extra && !/\s/.test(extra)) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  if (
+    matchesDisplayPhrases([
+      "شغل الشاشتين مع بعض",
+      "الشاشتين مع بعض",
+      "الشاشتين نفس الحاجه",
+      "نفس الحاجه",
+      "الشاشتين زي بعض",
+      "شغل الشاشتين زي بعض",
+      "زي بعض",
+      "كلون",
+      "كررها",
+      "كرر الشاشه",
+      "clone",
+      "duplicate",
+    ])
+  ) {
     return {
       type: "mediaControl",
       tool: "mediaControl",
@@ -990,13 +1146,78 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
       reply: "جاري تفعيل وضع التكرار (Clone)...",
     };
   }
-  if (["الشاشه الرئيسيه فقط", "الشاشه الاولانيه فقط", "internal display"].includes(lower)) {
+  if (
+    matchesDisplayPhrases([
+      "الشاشه الاساسيه",
+      "شاشه اللابتوب",
+      "الشاشه الرئيسيه",
+      "الشاشه الرئيسيه فقط",
+      "الشاشه الاولانيه فقط",
+      "internal",
+      "internal display",
+    ])
+  ) {
     return {
       type: "mediaControl",
       tool: "mediaControl",
       args: { action: "display_mode", mode: "internal" },
       tokensUsed: 0,
       reply: "جاري التحويل للشاشة الرئيسية فقط...",
+    };
+  }
+  if (
+    matchesDisplayPhrases([
+      "الشاشه التانيه",
+      "شغل الشاشه التانيه",
+      "الشاشه التانيه فقط",
+      "الشاشه الخارجيه",
+      "السكندري",
+      "الثانيه",
+      "التانيه",
+      "external",
+      "external display",
+    ])
+  ) {
+    return {
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "display_mode", mode: "external" },
+      tokensUsed: 0,
+      reply: "جاري التحويل للشاشة الثانية...",
+    };
+  }
+  if (
+    matchesDisplayPhrases([
+      "افتح الشاشتين",
+      "شغل الشاشتين",
+      "الشاشتين",
+      "خلي الشاشتين extend",
+      "شغل الشاشتين extend",
+      "توسيع الشاشه",
+      "ابسطها",
+      "وسعها",
+      "اكستند",
+      "اكستنت",
+      "extend",
+    ])
+  ) {
+    return {
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "display_mode", mode: "extend" },
+      tokensUsed: 0,
+      reply: "جاري تفعيل وضع التوسيع (Extend)...",
+    };
+  }
+
+  // Wake Screen ("شغل الشاشة") — lock_screen is handled exclusively in matchSystemAdminFastPath
+  if (["شغل الشاشه", "افتح الشاشه", "صحي الشاشه"].includes(lower)) {
+    return {
+      type: "mediaControl",
+      tool: "mediaControl",
+      args: { action: "display_mode", mode: "wake_screen" },
+      tokensUsed: 0,
+      reply: "حركتلك الماوس عشان الشاشة تنور.",
     };
   }
 
@@ -1041,7 +1262,7 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
   }
 
   // 5a. App Launcher (0 tokens) - placed after system_admin and mediaControl
-  if (["اقفل التاب", "اقفل تاب الكروم", "اقفل التابه", "اقفل تاب المتصفح", "close tab"].includes(lower)) {
+  if (["اقفل التاب", "قفل التاب", "اقفل تاب الكروم", "اقفل التابه", "اقفل تاب المتصفح", "close tab"].includes(lower)) {
     return {
       type: "appLauncher",
       tool: "appLauncher",
@@ -1079,7 +1300,87 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
     };
   }
 
-  const saveAliasMatch = lower.match(/^(?:احفظ|سجل)\s+اختصار\s+(.+?)\s+(?:على|الى|إلى)\s+(.+)$/i);
+  // Google Search fast-path (explicit Google search only — no automatic prices/matches) -> appLauncher (open_url)
+  const googleSearchInMatch = lower.match(
+    /^(?:ابحث|دور|سيرش)\s+(?:في\s+جوجل(?:\s+(?:عن|علي|على))?|(?:عن|علي|على)\s+جوجل(?:\s+(?:عن|علي|على))?)\s+(.+)$/i
+  );
+  const googleSearchTrailMatch = lower.match(
+    /^(?:ابحث|دور|سيرش)\s+(?:عن|علي|على)\s+(.+?)\s+في\s+جوجل$/i
+  );
+  const googleQuery = (
+    googleSearchInMatch?.[1] ||
+    googleSearchTrailMatch?.[1] ||
+    ""
+  ).trim();
+  if (googleQuery) {
+    return {
+      type: "appLauncher",
+      tool: "appLauncher",
+      args: {
+        action: "open_url",
+        url: `https://www.google.com/search?q=${encodeURIComponent(googleQuery)}`,
+      },
+      tokensUsed: 0,
+      reply: `ببحثلك عن "${googleQuery}" في جوجل يا ريس.`,
+    };
+  }
+
+  // YouTube fast-path -> appLauncher (play_youtube)
+  const hasBlockedLiveQueryWord = /(?:ماتشات|مواعيد|سعر|الدولار|بكام|عامل\s+كام)/i.test(lower);
+  const hasExplicitYtIntent = /(?:ملخص|يوتيوب)/i.test(lower);
+  if (!hasBlockedLiveQueryWord || hasExplicitYtIntent) {
+    const ytOnYoutubeMatch = lower.match(/^(?:افتح|شغل|هات)\s+(.+?)\s+(?:على|علي|في)\s+يوتيوب$/i);
+    const ytMediaPrefixMatch = lower.match(
+      /^(?:افتح|شغل)\s+(?:فيديو|اغنيه|ملخص|تلاوه|قناه)\s+(.+)$/i
+    );
+    const ytQuery = (ytOnYoutubeMatch?.[1] || ytMediaPrefixMatch?.[1] || "").trim();
+    if (ytQuery) {
+      return {
+        type: "appLauncher",
+        tool: "appLauncher",
+        args: { action: "play_youtube", query: ytQuery },
+        tokensUsed: 0,
+        reply: `حالا يا ريس، بشغّلك "${ytQuery}" على يوتيوب.`,
+      };
+    }
+  }
+
+  if (
+    [
+      "وريني الاختصارات",
+      "ايه الاختصارات المحفوظه",
+      "اعرض الاختصارات",
+      "اعرضلي الاختصارات",
+      "الاختصارات المحفوظه",
+    ].includes(lower)
+  ) {
+    return {
+      type: "appLauncher",
+      tool: "appLauncher",
+      args: { action: "list_aliases" },
+      tokensUsed: 0,
+      reply: "جاري عرض الاختصارات المحفوظة...",
+    };
+  }
+
+  const deleteAliasMatch =
+    lower.match(
+      /^(?:امسح|احذف|حذف|شيل|ازل|الغ|الغي)\s+(?:ال)?اختصار\s+(.+?)(?:\s+من\s+(?:ال)?اختصارات)?$/i
+    ) ||
+    lower.match(/^(?:امسح|احذف|حذف|شيل|ازل|الغ|الغي)\s+(.+?)\s+من\s+(?:ال)?اختصارات$/i);
+  if (deleteAliasMatch) {
+    const cleanAlias = deleteAliasMatch[1].trim();
+    return {
+      type: "appLauncher",
+      tool: "appLauncher",
+      args: { action: "delete_alias", alias: cleanAlias },
+      requiresConfirmation: false,
+      tokensUsed: 0,
+      reply: `تم حذف الاختصار "${cleanAlias}" يا ريس.`,
+    };
+  }
+
+  const saveAliasMatch = lower.match(/^(?:احفظ|سجل|ضيف|اضف|ضف)\s+اختصار\s+(.+?)\s+(?:على|علي|الى|إلى)\s+(.+)$/i);
   if (saveAliasMatch) {
     const cleanAlias = saveAliasMatch[1].trim();
     const cleanPath = saveAliasMatch[2].trim().replace(/^["']+|["']+$/g, '').trim();
@@ -1113,23 +1414,29 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
     };
   }
 
+  const protectedCoreTargetsRe =
+    /(الجهاز|الكمبيوتر|الشاشه|الشاشتين|سطح المكتب|الديسكتوب|الصوت|الاضاءه|السطوع|سكون|نوم|السكون)/;
+
   const killAppMatch = lower.match(/^(?:اقتل|اعمل كيل لـ?|كيل)\s+(.+)$/);
   if (killAppMatch) {
     const targetApp = killAppMatch[1].trim();
-    return {
-      type: "appLauncher",
-      tool: "appLauncher",
-      args: { action: "close_app", app: targetApp, mode: "kill" },
-      tokensUsed: 0,
-      reply: `تم إنهاء ${targetApp} إجبارياً.`,
-    };
+    if (!protectedCoreTargetsRe.test(targetApp)) {
+      return {
+        type: "appLauncher",
+        tool: "appLauncher",
+        args: { action: "close_app", app: targetApp, mode: "kill" },
+        tokensUsed: 0,
+        reply: `تم إنهاء ${targetApp} إجبارياً.`,
+      };
+    }
   }
 
   const closeAppMatch = lower.match(/^(?:اقفل|اغلق|قفل)\s+(.+)$/);
   if (closeAppMatch) {
     const targetApp = closeAppMatch[1].trim();
     if (
-      !/(الجهاز|الكمبيوتر|الشاشه|الصوت|التاب|التابه|تاب|الجلسه)/.test(targetApp) &&
+      !protectedCoreTargetsRe.test(targetApp) &&
+      !/(التاب|التابه|تاب|الجلسه)/.test(targetApp) &&
       hasConfirmedAppMatch(targetApp)
     ) {
       return {
@@ -1146,7 +1453,8 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
   if (openAppMatch) {
     const targetApp = openAppMatch[1].trim();
     if (
-      !/(الصوت|الميديا|الشاشه|يوتيوب|فيديو|اغنيه|قران|موسيقي|الموسيقي|الاغنيه)/.test(targetApp) &&
+      !protectedCoreTargetsRe.test(targetApp) &&
+      !/(الميديا|سكرين|لقطه|screenshot|يوتيوب|فيديو|اغنيه|قران|موسيقي|الموسيقي|الاغنيه)/.test(targetApp) &&
       hasConfirmedAppMatch(targetApp)
     ) {
       return {
@@ -1214,15 +1522,6 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
   }
 
   // 8. Simple Browser Tab Commands (requires browser foreground check in socketHandler)
-  if (["اقفل التاب", "قفل التاب", "close tab"].includes(lower)) {
-    return {
-      type: "tab",
-      action: "close_current_tab",
-      requiresBrowserForeground: true,
-      tokensUsed: 0,
-      reply: "قفلتلك التاب يا باشا.",
-    };
-  }
   if (["تاب جديد", "افتح تاب جديد", "new tab"].includes(lower)) {
     return {
       type: "tab",
@@ -1293,15 +1592,23 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
       "notepad": "Notepad",
     };
     if (appMap[target]) {
+      const mappedLabel = appMap[target];
+      const launcherApp =
+        mappedLabel === "VS Code"
+          ? "vscode"
+          : mappedLabel === "Terminal"
+            ? "cmd"
+            : mappedLabel;
       return {
-        type: "app",
-        appName: appMap[target],
+        type: "appLauncher",
+        tool: "appLauncher",
+        args: { action: "open_app", app: launcherApp },
         tokensUsed: 0,
         reply: pickReply([
-          `فتحتلك ${appMap[target]} يا ريس.`,
-          `أيوه يا هندسة، ${appMap[target]} شغال دلوقتي.`,
-          `تمام يا باشا، فتحتلك ${appMap[target]} حالاً.`,
-          `عيوني ليك، ${appMap[target]} جاهز قدامك.`,
+          `فتحتلك ${mappedLabel} يا ريس.`,
+          `أيوه يا هندسة، ${mappedLabel} شغال دلوقتي.`,
+          `تمام يا باشا، فتحتلك ${mappedLabel} حالاً.`,
+          `عيوني ليك، ${mappedLabel} جاهز قدامك.`,
         ]),
       };
     }
@@ -1341,17 +1648,73 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
       return resolveErpTarget();
     }
 
+    const desktopDir = getDesktopAndDownloadDirs("desktop")[0] || path.join(os.homedir(), "Desktop");
+    const downloadsDir = getDesktopAndDownloadDirs("downloads")[0] || path.join(os.homedir(), "Downloads");
     const folderMap = {
-      "ديسكتوب": { path: path.join(os.homedir(), "Desktop"), label: "الديسكتوب" },
-      "الديسكتوب": { path: path.join(os.homedir(), "Desktop"), label: "الديسكتوب" },
-      "سطح المكتب": { path: path.join(os.homedir(), "Desktop"), label: "سطح المكتب" },
-      "desktop": { path: path.join(os.homedir(), "Desktop"), label: "Desktop" },
-      "داونلودز": { path: path.join(os.homedir(), "Downloads"), label: "التنزيلات" },
-      "الداونلودز": { path: path.join(os.homedir(), "Downloads"), label: "التنزيلات" },
-      "تنزيلات": { path: path.join(os.homedir(), "Downloads"), label: "التنزيلات" },
-      "التنزيلات": { path: path.join(os.homedir(), "Downloads"), label: "التنزيلات" },
-      "downloads": { path: path.join(os.homedir(), "Downloads"), label: "Downloads" },
+      "ديسكتوب": { path: desktopDir, label: "الديسكتوب" },
+      "الديسكتوب": { path: desktopDir, label: "الديسكتوب" },
+      "سطح المكتب": { path: desktopDir, label: "سطح المكتب" },
+      "desktop": { path: desktopDir, label: "Desktop" },
+      "داونلودز": { path: downloadsDir, label: "التنزيلات" },
+      "الداونلودز": { path: downloadsDir, label: "التنزيلات" },
+      "تنزيلات": { path: downloadsDir, label: "التنزيلات" },
+      "التنزيلات": { path: downloadsDir, label: "التنزيلات" },
+      "downloads": { path: downloadsDir, label: "Downloads" },
     };
+    // Fast-Path: "افتح صورة [اسم] على الديسكتوب" / "افتح ملف [اسم] على الداونلود"
+    const fileOnFolderMatch = target.match(
+      /^(?:صوره|صورة|ملف|فايل)\s*(.*?)\s*(?:على|علي|في|من)\s+(ديسكتوب|الديسكتوب|سطح المكتب|desktop|داونلودز|الداونلودز|تنزيلات|التنزيلات|downloads)$/i
+    );
+    if (fileOnFolderMatch) {
+      const queryPart = (fileOnFolderMatch[1] || "").trim().toLowerCase();
+      const folderKey = (fileOnFolderMatch[2] || "").trim().toLowerCase();
+      const isDesktopKey = ["ديسكتوب", "الديسكتوب", "سطح المكتب", "desktop"].includes(folderKey);
+      const searchDirs = getDesktopAndDownloadDirs(isDesktopKey ? "desktop" : "downloads");
+      if (searchDirs.length === 0 && folderMap[folderKey]?.path) {
+        searchDirs.push(folderMap[folderKey].path);
+      }
+      const imageExts = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".ico", ".tiff", ".tif", ".heic", ".avif"]);
+      const isImageReq = /^(?:صوره|صورة)/i.test(target);
+
+      for (const baseFolder of searchDirs) {
+        if (!baseFolder || !fs.existsSync(baseFolder)) continue;
+        try {
+          const topEntries = fs.readdirSync(baseFolder, { withFileTypes: true });
+          const files = topEntries
+            .filter((e) => e.isFile())
+            .map((e) => ({ name: e.name, fullPath: path.join(baseFolder, e.name) }));
+
+          // Include at most 1 level of subdirectories
+          for (const sub of topEntries.filter((e) => e.isDirectory())) {
+            const subPath = path.join(baseFolder, sub.name);
+            try {
+              const subEntries = fs.readdirSync(subPath, { withFileTypes: true });
+              for (const se of subEntries) {
+                if (se.isFile()) {
+                  files.push({ name: se.name, fullPath: path.join(subPath, se.name) });
+                }
+              }
+            } catch {}
+          }
+
+          const candidates = isImageReq
+            ? files.filter((f) => imageExts.has(path.extname(f.name).toLowerCase()))
+            : files;
+          const matched = queryPart
+            ? candidates.find((f) => f.name.toLowerCase().includes(queryPart))
+            : candidates[0];
+          if (matched) {
+            return {
+              type: "folder",
+              path: matched.fullPath,
+              tokensUsed: 0,
+              reply: `فتحتلك "${matched.name}" يا باشا.`,
+            };
+          }
+        } catch {}
+      }
+    }
+
     if (folderMap[target]) {
       return {
         type: "folder",
@@ -1376,6 +1739,8 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
       "chatgpt": "https://chatgpt.com",
       "واتساب": "https://web.whatsapp.com",
       "whatsapp": "https://web.whatsapp.com",
+      "انستجرام": "https://www.instagram.com",
+      "instagram": "https://www.instagram.com",
     };
     const hasSearchOrVideoIntent =
       /(?:ابحث|بحث|دور|فيديو|حلقات|حلقه|ماتش|اغنيه|قران|فيلم|مسلسل|سعر|كام|اخبار|search|watch|play)/i.test(
@@ -1431,6 +1796,45 @@ export function matchZeroTokenFastPath(rawPrompt, _options = {}) {
       type: "audit_report",
       tokensUsed: 0,
       reply: "تم تجهيز تقرير الأداء والتوكنز لآخر 7 أيام وفتحتهولك في الإكسل.",
+    };
+  }
+
+  // Generic Fallbacks (placed AFTER all 3 core boxes, filesystem_mcp, YouTube, and fixed maps)
+  // 1) "افتح <target>" -> appLauncher (open_app: aliases -> SYSTEM_APPS/disk -> resolveFirstWebLink)
+  const genericOpenMatch = lower.match(/^(?:افتح|open)\s+(.+)$/i);
+  if (genericOpenMatch) {
+    const targetApp = genericOpenMatch[1].trim();
+    if (
+      targetApp &&
+      !/(الجهاز|الكمبيوتر|الشاشه|الشاشتين|سطح المكتب|الديسكتوب|الصوت|الاضاءه|السطوع|سكون|نوم|السكون|سكرين|لقطه|screenshot|ملفات|اعدادات|الاعدادات|مستندات|المستندات|صور|الصور)/.test(
+        targetApp
+      )
+    ) {
+      return {
+        type: "appLauncher",
+        tool: "appLauncher",
+        args: { action: "open_app", app: targetApp },
+        tokensUsed: 0,
+        reply: `حالا يا ريس، بفتحلك ${targetApp}.`,
+      };
+    }
+  }
+
+  // 2) Explicit search ONLY ("دور على/علي", "ابحث عن/على", "شوفلي/شوف لي/شوف", "سيرش/search") -> Google Search in Chrome
+  const explicitWebSearchMatch = lower.match(
+    /^(?:دور\s+(?:على|علي)|ابحث\s+(?:عن|على|علي)|شوف\s*لي|شوف|سيرش|search(?:\s+for)?)\s+(.+)$/i
+  );
+  const webSearchQuery = explicitWebSearchMatch?.[1]?.trim() || "";
+  if (webSearchQuery) {
+    return {
+      type: "appLauncher",
+      tool: "appLauncher",
+      args: {
+        action: "open_url",
+        url: `https://www.google.com/search?q=${encodeURIComponent(webSearchQuery)}`,
+      },
+      tokensUsed: 0,
+      reply: `ببحثلك عن "${webSearchQuery}" في جوجل يا ريس.`,
     };
   }
 

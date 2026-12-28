@@ -9,6 +9,7 @@ export const ALLOWED_ROOTS = Object.freeze({
   desktop: path.resolve(os.homedir(), 'Desktop'),
   downloads: path.resolve(os.homedir(), 'Downloads'),
   documents: path.resolve(os.homedir(), 'Documents'),
+  temp: path.resolve(os.tmpdir()),
 });
 
 const ALLOWED_TEXT_EXTENSIONS = new Set(['.txt', '.md', '.json', '.csv', '.log']);
@@ -116,7 +117,7 @@ export function resolveSafePath(inputPath, defaultRootKey = 'downloads') {
   if (!insideAllowed) {
     return {
       ok: false,
-      code: 'PATH_OUTSIDE_ALLOWED_ROOTS',
+      code: 'PATH_NOT_ALLOWED',
       reason: 'المسار خارج المجلدات المسموح بها (Desktop, Downloads, Documents فقط).',
     };
   }
@@ -447,14 +448,14 @@ function handleReadTextFile({ targetPath }) {
   });
 }
 
-function handleCreateOrOrganizeFile({ operation, sourcePath, targetPath, overwrite = false }) {
+function handleCreateOrOrganizeFile({ operation, sourcePath, targetPath, content = '', overwrite = false }) {
   if (!operation) {
     return buildToolResult({
       success: false,
       verified: false,
       state: 'failed',
       action: 'create_or_organize_file',
-      message: 'يجب تحديد نوع العملية (mkdir أو move أو copy).',
+      message: 'يجب تحديد نوع العملية (mkdir أو write أو move أو copy).',
       error: { code: 'MISSING_OPERATION', reason: 'لم يتم تحديد operation.' },
     });
   }
@@ -475,14 +476,34 @@ function handleCreateOrOrganizeFile({ operation, sourcePath, targetPath, overwri
 
   if (operation === 'mkdir') {
     fs.mkdirSync(safeTarget.resolved, { recursive: true });
+    const exists = fs.existsSync(safeTarget.resolved);
     return buildToolResult({
-      success: true,
-      verified: true,
-      state: 'completed',
+      success: exists,
+      verified: exists,
+      state: exists ? 'completed' : 'failed',
       action: 'create_or_organize_file',
       operation: 'mkdir',
       targetPath: safeTarget.resolved,
-      message: `تم إنشاء المجلد "${path.basename(safeTarget.resolved)}" بنجاح.`,
+      message: exists
+        ? `تم إنشاء المجلد "${path.basename(safeTarget.resolved)}" بنجاح.`
+        : `فشل التحقق من إنشاء المجلد "${path.basename(safeTarget.resolved)}".`,
+    });
+  }
+
+  if (operation === 'write' || operation === 'write_file') {
+    fs.mkdirSync(path.dirname(safeTarget.resolved), { recursive: true });
+    fs.writeFileSync(safeTarget.resolved, String(content ?? ''), 'utf8');
+    const exists = fs.existsSync(safeTarget.resolved);
+    return buildToolResult({
+      success: exists,
+      verified: exists,
+      state: exists ? 'completed' : 'failed',
+      action: 'create_or_organize_file',
+      operation: 'write',
+      targetPath: safeTarget.resolved,
+      message: exists
+        ? `تم كتابة الملف "${path.basename(safeTarget.resolved)}" بنجاح.`
+        : `فشل التحقق من كتابة الملف "${path.basename(safeTarget.resolved)}".`,
     });
   }
 
@@ -532,22 +553,39 @@ function handleCreateOrOrganizeFile({ operation, sourcePath, targetPath, overwri
 
   fs.mkdirSync(path.dirname(safeTarget.resolved), { recursive: true });
 
-  if (operation === 'copy') {
+  if (operation === 'copy' || operation === 'copy_file') {
     fs.copyFileSync(safeSource.resolved, safeTarget.resolved);
+    const exists = fs.existsSync(safeTarget.resolved);
     return buildToolResult({
-      success: true,
-      verified: true,
-      state: 'completed',
+      success: exists,
+      verified: exists,
+      state: exists ? 'completed' : 'failed',
       action: 'create_or_organize_file',
       operation: 'copy',
       sourcePath: safeSource.resolved,
       targetPath: safeTarget.resolved,
-      message: `تم نسخ "${path.basename(safeSource.resolved)}" إلى "${path.basename(safeTarget.resolved)}".`,
+      message: exists
+        ? `تم نسخ "${path.basename(safeSource.resolved)}" إلى "${path.basename(safeTarget.resolved)}".`
+        : `فشل التحقق من نسخ الملف إلى "${path.basename(safeTarget.resolved)}".`,
     });
   }
 
-  if (operation === 'move') {
-    fs.renameSync(safeSource.resolved, safeTarget.resolved);
+  if (operation === 'move' || operation === 'move_file') {
+    fs.copyFileSync(safeSource.resolved, safeTarget.resolved);
+    if (!fs.existsSync(safeTarget.resolved)) {
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'failed',
+        action: 'create_or_organize_file',
+        operation: 'move',
+        sourcePath: safeSource.resolved,
+        targetPath: safeTarget.resolved,
+        message: 'فشل التحقق من وجود الملف في الوجهة قبل حذف المصدر.',
+        error: { code: 'MOVE_VERIFY_FAILED', reason: 'Destination file missing after copy.' },
+      });
+    }
+    fs.unlinkSync(safeSource.resolved);
     return buildToolResult({
       success: true,
       verified: true,
@@ -590,11 +628,17 @@ export const filesystem_mcp = tool({
     maxDepth: z.number().int().min(1).max(3).optional().describe('أقصى عمق للبحث (افتراضي 3)'),
     limit: z.number().int().min(1).max(50).optional().describe('الحد الأقصى للنتائج'),
     operation: z
-      .enum(['mkdir', 'move', 'copy'])
+      .enum(['mkdir', 'write', 'write_file', 'move', 'move_file', 'copy', 'copy_file'])
       .optional()
       .describe('نوع العملية لـ create_or_organize_file (بدون حذف)'),
+    filePath: z.string().optional().describe('اسم بديل للمسار'),
     sourcePath: z.string().optional().describe('المسار المصدر لـ move أو copy'),
+    source: z.string().optional().describe('اسم بديل للمسار المصدر'),
+    from: z.string().optional().describe('اسم بديل للمسار المصدر'),
     targetPath: z.string().optional().describe('المسار الهدف لـ mkdir أو move أو copy'),
+    destination: z.string().optional().describe('اسم بديل للمسار الهدف'),
+    to: z.string().optional().describe('اسم بديل للمسار الهدف'),
+    content: z.string().optional().describe('المحتوى النصي لعملية write'),
     overwrite: z
       .boolean()
       .optional()
@@ -603,6 +647,7 @@ export const filesystem_mcp = tool({
   execute: async ({
     action,
     path: targetDirOrFile,
+    filePath,
     query,
     extension,
     sortBy,
@@ -610,29 +655,38 @@ export const filesystem_mcp = tool({
     limit,
     operation,
     sourcePath,
+    source,
+    from,
     targetPath,
+    destination,
+    to,
+    content,
     overwrite,
   }) => {
+    const normalizedTarget = targetPath || targetDirOrFile || filePath || destination || to;
+    const normalizedSource = sourcePath || source || from;
+
     if (action === 'list_directory') {
-      return handleListDirectory({ targetPath: targetDirOrFile, sortBy, limit });
+      return handleListDirectory({ targetPath: normalizedTarget, sortBy, limit });
     }
     if (action === 'search_files') {
       return handleSearchFiles({
         query,
         extension,
-        targetPath: targetDirOrFile,
+        targetPath: normalizedTarget,
         maxDepth,
         limit,
       });
     }
     if (action === 'read_text_file') {
-      return handleReadTextFile({ targetPath: targetDirOrFile || sourcePath });
+      return handleReadTextFile({ targetPath: normalizedTarget || normalizedSource });
     }
     if (action === 'create_or_organize_file') {
       return handleCreateOrOrganizeFile({
         operation,
-        sourcePath,
-        targetPath: targetPath || targetDirOrFile,
+        sourcePath: normalizedSource,
+        targetPath: normalizedTarget,
+        content,
         overwrite,
       });
     }

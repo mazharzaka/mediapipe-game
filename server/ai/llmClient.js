@@ -16,7 +16,7 @@ dotenv.config();
 // In-Memory Circuit Breaker Health Map per model
 export const CIRCUIT_BREAKER_THRESHOLD = 2;
 export const CIRCUIT_BREAKER_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
-export const DEFAULT_ATTEMPT_TIMEOUT_MS = 8500;
+export const DEFAULT_ATTEMPT_TIMEOUT_MS = 15000;
 export const modelHealthMap = new Map();
 
 export function isCircuitBreakerTriggerError(err) {
@@ -402,9 +402,16 @@ export function buildCloudLadder(options = {}) {
       ]
     : [];
 
+  const googleMultimodalModels = googleKey
+    ? [
+        { modelName: 'gemini-3.1-flash-lite', provider: 'google', timeoutMs },
+        { modelName: 'gemma-4-31b-it', provider: 'google', timeoutMs },
+      ]
+    : [];
+
   let ordered = [];
   if (options.multimodalOnly) {
-    ordered = [...googleModels];
+    ordered = [...googleMultimodalModels];
   } else if (options.primaryModel) {
     const pProvider = getProviderForModel(options.primaryModel);
     const primaryEntry = { modelName: options.primaryModel, provider: pProvider, timeoutMs };

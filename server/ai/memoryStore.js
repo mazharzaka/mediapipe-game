@@ -273,6 +273,64 @@ export function listAliases() {
     .map((r) => ({ ...r }));
 }
 
+export function listAppAliases() {
+  const db = getDb();
+  return db
+    .prepare("SELECT alias, target_path, created_at FROM app_aliases ORDER BY alias ASC")
+    .all()
+    .map((r) => ({ ...r }));
+}
+
+export function deleteAppAlias(alias) {
+  const db = getDb();
+  const raw = String(alias || "").trim();
+  const norm = normalizeLookupText(raw);
+  if (!norm) return false;
+
+  const exact = db.prepare("DELETE FROM app_aliases WHERE lower(alias) = ?").run(norm);
+  if ((exact?.changes || 0) > 0) return true;
+
+  const all = db.prepare("SELECT alias FROM app_aliases").all();
+  for (const row of all) {
+    if (normalizeLookupText(row.alias) === norm) {
+      const info = db.prepare("DELETE FROM app_aliases WHERE alias = ?").run(row.alias);
+      if ((info?.changes || 0) > 0) return true;
+    }
+  }
+  return false;
+}
+
+const pendingAppSuggestions = new Map();
+const SUGGESTION_TTL_MS = 2 * 60 * 1000;
+
+export function setPendingAppSuggestion(sessionId = "default", suggestion = null) {
+  const sid = String(sessionId || "default").trim() || "default";
+  if (!suggestion || !suggestion.spokenName || !suggestion.targetPath) {
+    pendingAppSuggestions.delete(sid);
+    return;
+  }
+  pendingAppSuggestions.set(sid, {
+    ...suggestion,
+    createdAt: Date.now(),
+  });
+}
+
+export function getPendingAppSuggestion(sessionId = "default") {
+  const sid = String(sessionId || "default").trim() || "default";
+  const item = pendingAppSuggestions.get(sid);
+  if (!item) return null;
+  if (Date.now() - item.createdAt > SUGGESTION_TTL_MS) {
+    pendingAppSuggestions.delete(sid);
+    return null;
+  }
+  return item;
+}
+
+export function clearPendingAppSuggestion(sessionId = "default") {
+  const sid = String(sessionId || "default").trim() || "default";
+  pendingAppSuggestions.delete(sid);
+}
+
 // ============================================================================
 // 2. Active State API (Session tracking for pronoun resolution)
 // ============================================================================

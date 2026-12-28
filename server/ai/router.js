@@ -69,8 +69,8 @@ export const routeOutputSchema = z.object({
       tool: z.string().describe('اسم الأداة المباشرة للتنفيذ الفوري بدون LLM ثانٍ'),
       args: z.array(z.object({ key: z.string(), value: z.string() })).describe('معاملات الأداة (مصفوفة فارغة [] إذا لم توجد معاملات)'),
     })
-    .optional()
-    .describe('استخدمه فقط للمهام البسيطة الواضحة التي تنفذ بأداة واحدة مباشرة'),
+    .nullable()
+    .describe('استخدمه فقط للمهام البسيطة الواضحة التي تنفذ بأداة واحدة مباشرة (أو null إذا لم ينطبق)'),
 });
 
 const ROUTER_SYSTEM_PROMPT = `أنت "المصفّي والموجّه الدلالي الذكي" (Semantic Router & Normalizer) لنظام التحكم المساعد في الحاسوب بالعامية المصرية.
@@ -258,11 +258,16 @@ export function normalizeEgyptianTranscript(input) {
 /**
  * Apply deterministic domain & safety overrides after phonetic normalization
  */
-function applyDeterministicOverrides(normalizedText, routeObj) {
+export function applyDeterministicOverrides(normalizedText, routeObj) {
   const out = { ...routeObj };
 
   // 0. HIGHEST PRIORITY: Spatial / Visual screen references ALWAYS route to Vision (NEVER YouTube search!)
-  if (isSpatialOrVisualScreenIntent(normalizedText)) {
+  if (
+    isSpatialOrVisualScreenIntent(normalizedText) ||
+    /(?:حلل|اشرح|وصف|اوصف|اقرا|اقرأ|ترجم|شوف|ايه\s+(?:اللي\s+)?في)\s*(?:لي|لى)?\s*(?:[اآأإ]خر\s+|[اآأإ]حدث\s+|ال)?(?:صور[هة](?:\s+(?:دي|هذه))?|سكرين\s*شوت|لقط[هة](?:\s+الشاش[هة])?|screenshot)/i.test(
+      normalizedText
+    )
+  ) {
     out.domain = 'vision';
     out.complexity = 'simple';
     out.requiresConfirmation = false;
@@ -443,14 +448,14 @@ export function filterToolsByDomain(allTools, domain, complexity) {
     return {};
   }
 
-  // Dedicated tools per domain (<= 3 tools for simple tasks)
+  // Dedicated tools per domain (5 approved boxes only)
   const domainToolMap = {
-    youtube: ['playYoutubeVideo', 'controlMediaPlayback'],
-    browser: ['openBrowserUrl', 'browserTabAction'],
-    file_office: ['filesystem_mcp', 'updateExcelCell', 'fileOperation', 'closeTarget'],
-    vision: ['screen_workspace', 'captureAndAnalyzeScreen', 'controlMagnifier', 'browserTabAction'],
-    system_cli: ['screen_workspace', 'openApplication', 'closeTarget', 'runTerminalCommand', 'listOrKillProcess'],
-    power: ['controlPower', 'controlMediaPlayback'],
+    youtube: ['appLauncher', 'mediaControl'],
+    browser: ['appLauncher'],
+    file_office: ['filesystem_mcp', 'appLauncher'],
+    vision: ['screen_workspace'],
+    system_cli: ['system_admin', 'appLauncher', 'screen_workspace', 'filesystem_mcp'],
+    power: ['system_admin', 'mediaControl'],
   };
 
   if (complexity === 'simple') {
@@ -481,7 +486,7 @@ export function filterToolsByDomain(allTools, domain, complexity) {
       complexAllowed.add(t);
     }
   }
-  complexAllowed.add('getSystemStatus');
+  complexAllowed.add('system_admin');
 
   const filtered = {};
   for (const [toolName, toolObj] of Object.entries(allTools)) {

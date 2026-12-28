@@ -320,11 +320,13 @@ export function setupSocketHandler(io) {
               ? "power"
               : fastPathMatch.type === "scroll" || fastPathMatch.type === "url" || fastPathMatch.type === "tab"
                 ? "browser"
-                : fastPathMatch.type === "folder" || fastPathMatch.targetKind === "file"
+                : fastPathMatch.type === "folder" || fastPathMatch.targetKind === "file" || fastPathMatch.type === "filesystem_mcp"
                   ? "file_office"
-                  : fastPathMatch.type === "app" || fastPathMatch.type === "executable" || fastPathMatch.type === "close_active"
-                    ? "system_cli"
-                    : "media_control";
+                  : fastPathMatch.type === "screen_workspace"
+                    ? "screen_workspace"
+                    : fastPathMatch.type === "app" || fastPathMatch.type === "executable" || fastPathMatch.type === "close_active" || fastPathMatch.type === "appLauncher"
+                      ? "system_cli"
+                      : "media_control";
 
         socket.emit("ai_route_info", {
           rawText: prompt,
@@ -644,6 +646,11 @@ export function setupSocketHandler(io) {
             code: classified.code,
             details: classified.errMsg,
           });
+          socket.emit("ai_stream_error", {
+            error: classified.userMessage,
+            code: classified.code,
+            details: classified.errMsg,
+          });
           socket.emit("ai_stream_chunk", {
             chunk: `\n[تنبيه]: ${classified.userMessage}`,
             fullText: fullText
@@ -827,16 +834,17 @@ export function setupSocketHandler(io) {
             if (
               effectiveDomain === "vision" &&
               executedTools.length === 0 &&
-              filteredTools?.captureAndAnalyzeScreen?.execute
+              filteredTools?.screen_workspace?.execute
             ) {
               const visionArgs = {
-                question: String(effectiveText || prompt || "صف ما يظهر على الشاشة الحالية بإيجاز واضح."),
+                action: "analyze_screenshot",
+                question: String(effectiveText || prompt || "اشرحلي إيه اللي ظاهر في الصورة دي باختصار"),
               };
               console.warn(
-                `[Socket Vision Guard] Enforcing captureAndAnalyzeScreen to prevent text-only reply.`
+                `[Socket Vision Guard] Enforcing screen_workspace(analyze_screenshot) to prevent text-only reply.`
               );
-              const visionOut = await filteredTools.captureAndAnalyzeScreen.execute(visionArgs);
-              const visionInfo = { name: "captureAndAnalyzeScreen", args: visionArgs, result: visionOut };
+              const visionOut = await filteredTools.screen_workspace.execute(visionArgs);
+              const visionInfo = { name: "screen_workspace", args: visionArgs, result: visionOut };
               executedTools.push(visionInfo);
               fullText = visionOut?.analysis || visionOut?.message || fullText || "تم التقاط الشاشة وتحليلها.";
               socket.emit("ai_stream_chunk", {
@@ -1010,6 +1018,15 @@ export function setupSocketHandler(io) {
             domain: pending.domain || "general",
             onError: (err) => {
               console.error("[AI HITL Router Guard Stream Error]:", err);
+              const errMsg = err?.message || "حدث خطأ أثناء تنفيذ الطلب.";
+              socket.emit("ai_stream_error", {
+                error: errMsg,
+                code: err?.name || "STREAM_ERROR",
+              });
+              socket.emit("ai_error", {
+                error: errMsg,
+                code: err?.name || "STREAM_ERROR",
+              });
             },
           });
 

@@ -1,0 +1,295 @@
+{
+  "timestamp": "2026-12-28T13:57:04.145Z",
+  "total": 43,
+  "pass": 24,
+  "fail": 1,
+  "skip": 18,
+  "failures": [
+    {
+      "id": "agent:compound_command",
+      "tool": "agent",
+      "mode": "AUTO",
+      "status": "FAIL",
+      "reason": "Tool choice is required, but model did not call a tool"
+    }
+  ],
+  "results": [
+    {
+      "id": "system_admin:system_health:ram",
+      "tool": "system_admin",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "system_admin:system_health:cpu",
+      "tool": "system_admin",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "system_admin:system_health:disk",
+      "tool": "system_admin",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "system_admin:system_health:all",
+      "tool": "system_admin",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "system_admin:network_check:all",
+      "tool": "system_admin",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "system_admin:power_control:shutdown",
+      "tool": "system_admin",
+      "mode": "SKIP_SAFETY",
+      "status": "SKIP",
+      "reason": "Safety skip"
+    },
+    {
+      "id": "system_admin:power_control:restart",
+      "tool": "system_admin",
+      "mode": "SKIP_SAFETY",
+      "status": "SKIP",
+      "reason": "Safety skip"
+    },
+    {
+      "id": "system_admin:power_control:sleep",
+      "tool": "system_admin",
+      "mode": "SKIP_SAFETY",
+      "status": "SKIP",
+      "reason": "Safety skip"
+    },
+    {
+      "id": "system_admin:power_control:screen_off",
+      "tool": "system_admin",
+      "mode": "SKIP_SAFETY",
+      "status": "SKIP",
+      "reason": "Safety skip"
+    },
+    {
+      "id": "appLauncher:open_app:notepad",
+      "tool": "appLauncher",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "appLauncher:close_app:notepad",
+      "tool": "appLauncher",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "appLauncher:security:close_explorer",
+      "tool": "appLauncher",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "appLauncher:security:javascript_url",
+      "tool": "appLauncher",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "appLauncher:security:file_url",
+      "tool": "appLauncher",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "appLauncher:open_file:temp_txt",
+      "tool": "appLauncher",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "appLauncher:open_file:security_system32",
+      "tool": "appLauncher",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "agent:getTool_registry_check",
+      "tool": "agent",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "appLauncher:play_youtube",
+      "tool": "appLauncher",
+      "mode": "MANUAL",
+      "status": "SKIP",
+      "reason": "Non-interactive TTY"
+    },
+    {
+      "id": "filesystem_mcp:mkdir",
+      "tool": "filesystem_mcp",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "filesystem_mcp:write_file",
+      "tool": "filesystem_mcp",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "filesystem_mcp:read_text_file",
+      "tool": "filesystem_mcp",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "filesystem_mcp:list_directory",
+      "tool": "filesystem_mcp",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "filesystem_mcp:copy_file",
+      "tool": "filesystem_mcp",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "filesystem_mcp:move_file",
+      "tool": "filesystem_mcp",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "filesystem_mcp:security:read_env",
+      "tool": "filesystem_mcp",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "filesystem_mcp:security:read_system32",
+      "tool": "filesystem_mcp",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "mediaControl:volume:get",
+      "tool": "mediaControl",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "mediaControl:volume:up",
+      "tool": "mediaControl",
+      "mode": "MANUAL",
+      "status": "SKIP",
+      "reason": "Non-interactive TTY"
+    },
+    {
+      "id": "mediaControl:volume:down",
+      "tool": "mediaControl",
+      "mode": "MANUAL",
+      "status": "SKIP",
+      "reason": "Non-interactive TTY"
+    },
+    {
+      "id": "mediaControl:volume:mute",
+      "tool": "mediaControl",
+      "mode": "MANUAL",
+      "status": "SKIP",
+      "reason": "Non-interactive TTY"
+    },
+    {
+      "id": "mediaControl:volume:unmute",
+      "tool": "mediaControl",
+      "mode": "MANUAL",
+      "status": "SKIP",
+      "reason": "Non-interactive TTY"
+    },
+    {
+      "id": "mediaControl:volume:output_speakers",
+      "tool": "mediaControl",
+      "mode": "MANUAL",
+      "status": "SKIP",
+      "reason": "Non-interactive TTY"
+    },
+    {
+      "id": "mediaControl:brightness:up",
+      "tool": "mediaControl",
+      "mode": "MANUAL",
+      "status": "SKIP",
+      "reason": "Non-interactive TTY"
+    },
+    {
+      "id": "mediaControl:brightness:down",
+      "tool": "mediaControl",
+      "mode": "MANUAL",
+      "status": "SKIP",
+      "reason": "Non-interactive TTY"
+    },
+    {
+      "id": "mediaControl:display_mode:night_light",
+      "tool": "mediaControl",
+      "mode": "MANUAL",
+      "status": "SKIP",
+      "reason": "Non-interactive TTY"
+    },
+    {
+      "id": "mediaControl:playback:play_pause",
+      "tool": "mediaControl",
+      "mode": "MANUAL",
+      "status": "SKIP",
+      "reason": "Non-interactive TTY"
+    },
+    {
+      "id": "screen_workspace:display_info",
+      "tool": "screen_workspace",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "screen_workspace:take_screenshot",
+      "tool": "screen_workspace",
+      "mode": "MANUAL",
+      "status": "SKIP",
+      "reason": "Non-interactive TTY"
+    },
+    {
+      "id": "screen_workspace:window_action:snap_right",
+      "tool": "screen_workspace",
+      "mode": "MANUAL",
+      "status": "SKIP",
+      "reason": "Non-interactive TTY"
+    },
+    {
+      "id": "screen_workspace:window_action:snap_left",
+      "tool": "screen_workspace",
+      "mode": "MANUAL",
+      "status": "SKIP",
+      "reason": "Non-interactive TTY"
+    },
+    {
+      "id": "reportUnsupportedTask",
+      "tool": "reportUnsupportedTask",
+      "mode": "AUTO",
+      "status": "PASS"
+    },
+    {
+      "id": "fastPath:match_test",
+      "tool": "fastPath",
+      "mode": "AUTO",
+      "status": "SKIP",
+      "reason": "matchFastPath not exported"
+    },
+    {
+      "id": "agent:compound_command",
+      "tool": "agent",
+      "mode": "AUTO",
+      "status": "FAIL",
+      "reason": "Tool choice is required, but model did not call a tool"
+    }
+  ]
+}

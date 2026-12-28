@@ -89,7 +89,28 @@ async function openUrlWithProtocolHandler(rawUrl) {
     };
   }
 
-  // Fallback: PowerShell Start-Process
+  // Fallback 1: Chrome executable
+  const chromeExe = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+  const chromeRes = await new Promise((resolve) => {
+    try {
+      execFile(chromeExe, [finalUrl], { windowsHide: false, timeout: 6000 }, (err) => {
+        resolve(err ? { ok: false, error: err } : { ok: true, method: 'chrome_exe' });
+      });
+    } catch (err) {
+      resolve({ ok: false, error: err });
+    }
+  });
+
+  if (chromeRes.ok) {
+    return {
+      success: true,
+      verified: true,
+      method: chromeRes.method,
+      url: finalUrl,
+    };
+  }
+
+  // Fallback 2: PowerShell Start-Process
   const escaped = finalUrl.replace(/'/g, "''");
   return new Promise((resolve) => {
     execFile(

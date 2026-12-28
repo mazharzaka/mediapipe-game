@@ -13,6 +13,7 @@
     "test:stage6": "node test-stage6-complete.js",
     "test:eval": "node test-final-eval.js",
     "test:real": "node test-real-tools.js",
+    "test:audit": "node scripts/zaza-full-audit.js",
     "dev": "node server.js",
     "start:fast": "npm run build --prefix ../client && node server.js"
   },

@@ -44,7 +44,7 @@ export async function synthesizeEgyptianSpeech(rawText, voice = DEFAULT_VOICE) {
     return cached;
   }
 
-  const TTS_HARD_TIMEOUT_MS = 3500;
+  const TTS_HARD_TIMEOUT_MS = 7000;
   const controller = new AbortController();
   let timeoutId;
 

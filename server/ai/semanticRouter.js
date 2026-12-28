@@ -2,9 +2,23 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { embed, embedMany, cosineSimilarity } from "ai";
+import { embed, embedMany } from "ai";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { env } from "../config/env.js";
+
+function cosineSimilarity(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || a.length !== b.length) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    normA += a[i] * a[i];
+    normB += b[i] * b[i];
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return denom === 0 ? 0 : dot / denom;
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -52,6 +66,13 @@ export const TOOL_BOXES = {
       "الصوت", "رفع الصوت", "خفض الصوت", "كتم", "إيقاف الكتم", "السماعة", "الهيدفون", "السبيكر",
       "تشغيل", "إيقاف مؤقت", "ملء الشاشة", "تكبير الشاشة", "التالي", "السابق", "اللي بعده", "اللي قبله",
       "الإضاءة", "السطوع", "نور الشاشة", "الشاشة التانية", "extend", "clone", "زي بعض", "الوضع الليلي",
+      "الشاشتين نفس الحاجة", "الشاشتين زي بعض", "مع بعض", "الشاشتين مع بعض", "شغل الشاشتين مع بعض",
+      "كلون", "كرّرها", "كرر الشاشه",
+      "الشاشة الأساسية", "شاشة اللابتوب", "الشاشة الرئيسية", "internal",
+      "الشاشة الخارجية", "السكندري", "الثانية", "التانية", "external",
+      "شغل الشاشتين", "افتح الشاشتين", "الشاشتين", "ابسطها", "وسعها", "إكستند", "اكستند", "إكستنت",
+      "نفس الحاجة", "افتح شاشة اللابتوب", "افتح الشاشة التانية", "افتح الشاشتين نفس الحاجة",
+      "lock_screen", "اقفل الشاشة", "اقفل الشاشتين", "قفل الشاشة", "اقفل الجهاز", "لوك",
     ],
     examples: [
       { text: "ارفع الصوت شوية", tool: "mediaControl" },
@@ -66,6 +87,25 @@ export const TOOL_BOXES = {
       { text: "شغل الشاشة التانية", tool: "mediaControl" },
       { text: "خلي الشاشتين extend", tool: "mediaControl" },
       { text: "شغل الشاشتين زي بعض", tool: "mediaControl" },
+      { text: "شغل الشاشتين مع بعض", tool: "mediaControl" },
+      { text: "شغل الشاشتين نفس الحاجة", tool: "mediaControl" },
+      { text: "كلون", tool: "mediaControl" },
+      { text: "كرّرها", tool: "mediaControl" },
+      { text: "كرر الشاشه", tool: "mediaControl" },
+      { text: "شغل الشاشة الأساسية", tool: "mediaControl" },
+      { text: "شغل شاشة اللابتوب", tool: "mediaControl" },
+      { text: "الشاشة الرئيسية", tool: "mediaControl" },
+      { text: "internal", tool: "mediaControl" },
+      { text: "شغل الشاشة الخارجية", tool: "mediaControl" },
+      { text: "السكندري", tool: "mediaControl" },
+      { text: "الثانية", tool: "mediaControl" },
+      { text: "التانية", tool: "mediaControl" },
+      { text: "external", tool: "mediaControl" },
+      { text: "شغل الشاشتين", tool: "mediaControl" },
+      { text: "ابسطها", tool: "mediaControl" },
+      { text: "وسعها", tool: "mediaControl" },
+      { text: "إكستند", tool: "mediaControl" },
+      { text: "إكستنت", tool: "mediaControl" },
     ],
   },
   app_launcher: {
@@ -101,28 +141,16 @@ export const TOOL_BOXES = {
   },
   screen_workspace: {
     description:
-      "Windows screen and workspace control: take_screenshot (capture screen as compressed JPEG to UI), window_action (minimize, maximize, restore, snap_left, snap_right, show_desktop), and display_info (connected screens count, primary resolution, foreground window title).",
+      "Windows screenshot capture only: take_screenshot (capture screen as compressed JPEG to UI, save and send screenshot).",
     tools: ["screen_workspace"],
     keywords: [
-      "سكرين شوت", "سكرين", "صور الشاشه", "وريني الشاشه", "لقطه شاشه", "screenshot",
-      "وريني الديسكتوب", "اخفي كل النوافذ", "اظهر سطح المكتب", "show desktop",
-      "كبر النافذه", "كبر الشاشه", "صغر النافذه", "رجع النافذه", "هاتها يمين", "هاتها شمال", "ثبتها يمين", "ثبتها شمال",
-      "ايه اللي مفتوح قدامي", "دقه الشاشه", "كام شاشه متوصله", "معلومات الشاشه",
+      "سكرين شوت", "سكرين", "لقطة", "التقاط", "screenshot",
     ],
     examples: [
       { text: "سكرين شوت", tool: "screen_workspace" },
       { text: "ابعتلي سكرين", tool: "screen_workspace" },
-      { text: "صور الشاشة", tool: "screen_workspace" },
-      { text: "وريني الشاشة", tool: "screen_workspace" },
-      { text: "وريني الديسكتوب", tool: "screen_workspace" },
-      { text: "اخفي كل النوافذ", tool: "screen_workspace" },
-      { text: "كبر النافذة", tool: "screen_workspace" },
-      { text: "صغر النافذة", tool: "screen_workspace" },
-      { text: "هاتها يمين", tool: "screen_workspace" },
-      { text: "هاتها شمال", tool: "screen_workspace" },
-      { text: "إيه اللي مفتوح قدامي", tool: "screen_workspace" },
-      { text: "دقة الشاشة كام", tool: "screen_workspace" },
-      { text: "كام شاشة متوصلة", tool: "screen_workspace" },
+      { text: "التقاط لقطة", tool: "screen_workspace" },
+      { text: "take a screenshot", tool: "screen_workspace" },
     ],
   },
   filesystem_mcp: {
@@ -199,7 +227,15 @@ export function isCompositeCommand(query) {
 export function hasExplicitPowerTarget(query) {
   const norm = normalizeArabicText(query);
   if (!norm) return false;
-  const isDisplayMedia = /(?:التانيه|الاولانيه|زي\s*بعض|extend|clone|internal|external|نور\s*الشاشه|اضاءه|سطوع)/i.test(norm);
+  const hasLockOrPowerVerb =
+    /(?:لوك|اقفل\s*الشاشه|قفل\s*الشاشه|سكون|سليب|ريستارت|رستر|اعاده\s+تشغيل|ايقاف\s+تشغيل|\b(?:shutdown|restart|reboot|sleep|hibernate|lock)\b)/i.test(
+      norm
+    );
+  const isDisplayMedia =
+    !hasLockOrPowerVerb &&
+    /(?:شاشه\s*اللابتوب|شاشه\s*اللاب\s*توب|الشاشه\s*الاساسيه|الشاشه\s*الرئيسيه|الشاشه\s*التانيه|الشاشه\s*الثانيه|الشاشه\s*الخارجيه|السكندري|الشاشتين|نفس\s*الحاجه|كلون|كررها|كرر\s*الشاشه|ابسطها|وسعها|اكستند|اكستنت|التانيه|الثانيه|الاولانيه|زي\s*بعض|extend|clone|internal|external|نور\s*الشاشه|اضاءه|سطوع)/i.test(
+      norm
+    );
   if (isDisplayMedia) return false;
   const hasLockScreen = /(?:لوك\s*الشاشه|اقفل\s*الشاشه|قفل\s*الشاشه|\block\b)/i.test(norm);
   if (hasLockScreen) return true;
@@ -298,10 +334,13 @@ export function keywordFallbackRoute(query, availableTools = null, topK = null) 
 
   const normQuery = normalizeArabicText(query);
   const allowPowerBox = hasExplicitPowerTarget(query);
+  const isDisplayControlQuery =
+    /(?:شاشه|شاشتين|الشاشه\s*التانيه|نفس\s*الحاجه|زي\s*بعض)/i.test(normQuery) &&
+    !/(?:سكرين|لقطه|صور\s*الشاشه|وريني\s*الشاشه|screenshot)/i.test(normQuery);
   const queryTokens = new Set(normQuery.split(/\s+/).filter((t) => t.length >= 2));
 
   const boxScores = Object.entries(TOOL_BOXES)
-    .filter(([boxId]) => boxId !== "system_power" || allowPowerBox)
+    .filter(([boxId]) => (boxId !== "system_power" || allowPowerBox) && (!isDisplayControlQuery || boxId !== "screen_workspace"))
     .map(([boxId, box]) => {
     let score = 0;
     for (const kw of box.keywords) {
@@ -508,11 +547,17 @@ export async function routeSemantic(query, availableTools = null, topK = null, r
 
     const allowPowerBox = hasExplicitPowerTarget(cleanQuery);
     const hasIpTarget = /\b\d{1,3}\.\d{1,3}(?:\.\d{1,3}\.\d{1,3})?(?::\d+)?\b/.test(cleanQuery);
-    const hasVisionKw = /(?:شاشه|شايف|قدامك|بص|اقرا|مكبر|زوم)/i.test(
-      normalizeArabicText(cleanQuery)
-    );
+    const normClean = normalizeArabicText(cleanQuery);
+    const isDualScreenDisplayQuery = /(?:الشاشتين|شاشتين)/i.test(normClean);
+    const isDisplayControlQuery =
+      /(?:شاشه|شاشتين|الشاشه\s*التانيه|نفس\s*الحاجه|زي\s*بعض)/i.test(normClean) &&
+      !/(?:سكرين|لقطه|صور\s*الشاشه|وريني\s*الشاشه|screenshot)/i.test(normClean);
+    const hasVisionKw =
+      !isDualScreenDisplayQuery &&
+      !isDisplayControlQuery &&
+      /(?:شاشه|شايف|قدامك|بص|اقرا|مكبر|زوم)/i.test(normClean);
     const rankedBoxes = Object.entries(TOOL_BOXES)
-      .filter(([boxId]) => boxId !== "system_power" || allowPowerBox)
+      .filter(([boxId]) => (boxId !== "system_power" || allowPowerBox) && (!isDisplayControlQuery || boxId !== "screen_workspace"))
       .map(([boxId, box]) => {
         const sortedTools = [...box.tools].sort(
           (a, b) => (toolBestScore[b] || 0) - (toolBestScore[a] || 0)

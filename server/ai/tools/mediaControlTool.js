@@ -401,22 +401,67 @@ try {
 
 async function handleDisplayMode({ mode, enabled }) {
   if (mode === 'internal' || mode === 'external' || mode === 'clone' || mode === 'extend') {
-    const flagMap = {
-      internal: '/internal',
-      external: '/external',
-      clone: '/clone',
-      extend: '/extend',
+    const sdcFlagMap = {
+      internal: '0x00000081', // SDC_APPLY (0x80) | SDC_TOPOLOGY_INTERNAL (0x01)
+      clone: '0x00000082',    // SDC_APPLY (0x80) | SDC_TOPOLOGY_CLONE (0x02)
+      extend: '0x00000084',   // SDC_APPLY (0x80) | SDC_TOPOLOGY_EXTEND (0x04)
+      external: '0x00000088', // SDC_APPLY (0x80) | SDC_TOPOLOGY_EXTERNAL (0x08)
     };
+    const expectedCount = mode === 'extend' || mode === 'clone' ? 2 : 1;
     const ps = `
-Start-Process -FilePath "$env:WINDIR\\System32\\DisplaySwitch.exe" -ArgumentList "${flagMap[mode]}" -NoNewWindow;
-Start-Sleep -Milliseconds 800;
 Add-Type -AssemblyName System.Windows.Forms;
-$count = [System.Windows.Forms.Screen]::AllScreens.Length;
-Write-Output "SCREENS:$count"
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class DisplayCfg {
+  [DllImport("user32.dll")]
+  public static extern int SetDisplayConfig(uint numPathArrayElements, IntPtr pathArray, uint numModeInfoArrayElements, IntPtr modeInfoArray, uint flags);
+}
+"@ -ErrorAction SilentlyContinue;
+$screensField = [System.Windows.Forms.Screen].GetField('screens', [System.Reflection.BindingFlags]'NonPublic,Static');
+$initialCount = [System.Windows.Forms.Screen]::AllScreens.Length;
+${mode === 'external' ? `
+$pnpCount = @(Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Monitor' AND Status='OK'" -ErrorAction SilentlyContinue).Count;
+$wmiCount = @(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction SilentlyContinue).Count;
+$connected = [Math]::Max($initialCount, [Math]::Max($pnpCount, $wmiCount));
+if ($connected -lt 2) {
+  Write-Output "NO_EXTERNAL:1";
+  Write-Output "SCREENS:$initialCount";
+  exit 0;
+}
+` : ''}
+$sdcRes = [DisplayCfg]::SetDisplayConfig(0, [IntPtr]::Zero, 0, [IntPtr]::Zero, [uint32]${sdcFlagMap[mode]});
+Write-Output "SDC:$sdcRes";
+$expected = ${expectedCount};
+$matched = $false;
+$count = $initialCount;
+for ($i = 0; $i -lt 10; $i++) {
+  Start-Sleep -Milliseconds 500;
+  if ($screensField) { $screensField.SetValue($null, $null) }
+  $count = [System.Windows.Forms.Screen]::AllScreens.Length;
+  if ($count -eq $expected) {
+    $matched = $true;
+    break;
+  }
+}
+Write-Output "SCREENS:$count";
+Write-Output "MATCHED:$matched";
 `;
-    const { err, stdout } = await runPs(ps, 8000);
+    const { err, stdout } = await runPs(ps, 12000);
     const match = stdout.match(/SCREENS:(\d+)/i);
     const screensCount = match ? Number(match[1]) : null;
+    if (/NO_EXTERNAL:1/i.test(stdout)) {
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'failed',
+        action: 'display_mode',
+        mode,
+        screensCount,
+        message: 'مفيش شاشة تانية متوصّلة',
+        error: { code: 'NO_EXTERNAL_DISPLAY', reason: 'No second monitor connected' },
+      });
+    }
     if (err && screensCount === null) {
       return buildToolResult({
         success: false,
@@ -428,14 +473,109 @@ Write-Output "SCREENS:$count"
         error: { code: 'DISPLAY_SWITCH_FAILED', reason: err.message },
       });
     }
+    const matched = /MATCHED:True/i.test(stdout);
+    if (!matched) {
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'failed',
+        action: 'display_mode',
+        mode,
+        screensCount,
+        expectedScreens: expectedCount,
+        message: 'الشاشة ما اتغيرتش، جرّب تاني',
+        error: {
+          code: 'DISPLAY_MODE_UNCHANGED',
+          reason: `Expected ${expectedCount} screen(s) for ${mode}, got ${screensCount ?? 'unknown'}`,
+        },
+      });
+    }
     return buildToolResult({
       success: true,
-      verified: screensCount !== null,
+      verified: true,
       state: 'completed',
       action: 'display_mode',
       mode,
       screensCount,
-      message: `تم تبديل وضع العرض إلى (${mode}) — عدد الشاشات النشطة: ${screensCount ?? 'غير معروف'}.`,
+      message: `تم تبديل وضع العرض إلى (${mode}) — عدد الشاشات النشطة: ${screensCount}.`,
+    });
+  }
+
+  if (mode === 'lock_screen') {
+    const ps = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class WinLock {
+  [DllImport("user32.dll")]
+  public static extern bool LockWorkStation();
+}
+"@ -ErrorAction SilentlyContinue;
+$ok = [WinLock]::LockWorkStation();
+Write-Output "LOCKED:$ok";
+`;
+    const { err, stdout } = await runPs(ps, 5000);
+    const locked = /LOCKED:True/i.test(stdout);
+    if (err && !locked) {
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'failed',
+        action: 'display_mode',
+        mode,
+        message: 'فشل قفل الشاشة.',
+        error: { code: 'LOCK_SCREEN_FAILED', reason: err.message },
+      });
+    }
+    return buildToolResult({
+      success: true,
+      verified: locked,
+      state: 'completed',
+      action: 'display_mode',
+      mode,
+      message: 'تم قفل الشاشة.',
+    });
+  }
+
+  if (mode === 'wake_screen') {
+    const ps = `
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public struct POINT { public int X; public int Y; }
+public class MouseWake {
+  [DllImport("user32.dll")]
+  public static extern bool GetCursorPos(out POINT lpPoint);
+  [DllImport("user32.dll")]
+  public static extern bool SetCursorPos(int X, int Y);
+}
+"@ -ErrorAction SilentlyContinue;
+$pt = New-Object POINT;
+[MouseWake]::GetCursorPos([ref]$pt) | Out-Null;
+[MouseWake]::SetCursorPos($pt.X + 2, $pt.Y + 2) | Out-Null;
+Start-Sleep -Milliseconds 50;
+[MouseWake]::SetCursorPos($pt.X, $pt.Y) | Out-Null;
+Write-Output "WOKEN:True";
+`;
+    const { err } = await runPs(ps, 5000);
+    if (err) {
+      return buildToolResult({
+        success: false,
+        verified: false,
+        state: 'failed',
+        action: 'display_mode',
+        mode,
+        message: 'فشل إيقاظ الشاشة.',
+        error: { code: 'WAKE_SCREEN_FAILED', reason: err.message },
+      });
+    }
+    return buildToolResult({
+      success: true,
+      verified: true,
+      state: 'completed',
+      action: 'display_mode',
+      mode,
+      message: 'تم تحريك الماوس لإيقاظ الشاشة.',
     });
   }
 
@@ -518,7 +658,7 @@ export const mediaControl = tool({
       .enum([
         'set', 'up', 'down', 'mute', 'unmute', 'get', 'output',
         'play_pause', 'next', 'previous', 'stop', 'fullscreen',
-        'internal', 'external', 'clone', 'extend', 'screen_off', 'night_light',
+        'internal', 'external', 'clone', 'extend', 'screen_off', 'night_light', 'lock_screen', 'wake_screen',
       ])
       .describe('الوضع المطلوب حسب الأكشن'),
     percent: z.number().min(0).max(100).optional().describe('النسبة المئوية (0-100) للصوت أو الإضاءة'),

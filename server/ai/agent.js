@@ -20,6 +20,7 @@ import {
   recordToolExecutionState,
   formatActiveStatePromptLine,
   searchFileIndex,
+  setPendingAppSuggestion,
   SLIDING_WINDOW_LIMIT,
   logRequestTelemetry,
 } from "./memoryStore.js";
@@ -1057,7 +1058,7 @@ export function streamAiResponse({
 
       for (let i = 0; i < candidateModels.length; i++) {
         const targetModel = candidateModels[i];
-        const timeoutMs = DEFAULT_ATTEMPT_TIMEOUT_MS;
+        const timeoutMs = domain === "vision" ? 30000 : DEFAULT_ATTEMPT_TIMEOUT_MS;
 
         console.log(
           `[AI Agent] Initializing streamText with model: ${targetModel} (domain: ${domain}, steps: ${effectiveSteps}, tools: ${Object.keys(effectiveTools).length}, msgs: ${messages.length})`
@@ -1090,8 +1091,35 @@ export function streamAiResponse({
 
         try {
           for await (const part of streamRes.fullStream) {
+            if (part.type === "abort") {
+              const abortReason =
+                part.reason instanceof Error
+                  ? part.reason
+                  : Object.assign(
+                      new Error(
+                        typeof part.reason === "string" && part.reason.trim()
+                          ? part.reason
+                          : "The operation was aborted due to timeout"
+                      ),
+                      { name: "TimeoutError" }
+                    );
+              console.warn(
+                `[AI Stream Abort] (model: ${targetModel}, receivedText: ${receivedText}):`,
+                abortReason.message
+              );
+              streamError = abortReason;
+              break;
+            }
             if (part.type === "error") {
-              streamError = part.error || streamError;
+              const partErr =
+                part.error instanceof Error
+                  ? part.error
+                  : new Error(String(part.error || "Stream error"));
+              console.warn(
+                `[AI Stream Error Part] (model: ${targetModel}, receivedText: ${receivedText}):`,
+                partErr.message
+              );
+              streamError = partErr;
               break;
             }
             if (part.type === "text-delta") {
@@ -1119,6 +1147,24 @@ export function streamAiResponse({
                 callArgs,
                 out
               );
+              if (
+                part.toolName === "screen_workspace" &&
+                (callArgs?.action === "analyze_screenshot" || out?.action === "analyze_screenshot") &&
+                out?.success === true &&
+                out?.message
+              ) {
+                yield part;
+                if (!receivedText) {
+                  receivedText = true;
+                  streamedAssistantText = out.message;
+                  yield { type: "text-delta", text: out.message };
+                }
+                if (persistMessages && streamedAssistantText.trim()) {
+                  addMessage(effectiveSessionId, "assistant", streamedAssistantText.trim());
+                }
+                telemetryStatus = "success";
+                return;
+              }
             } else if (part.type === "finish-step" && part.usage) {
               stepUsages.push(part.usage);
             } else if (part.type === "finish") {
@@ -1187,6 +1233,27 @@ export function streamAiResponse({
             collectedCalls.length > 0 &&
             collectedResults.length === collectedCalls.length
           ) {
+            const visionSucceededOut = collectedCalls
+              .map((tc, idx) => ({ tc, out: collectedResults[idx]?.result ?? collectedResults[idx]?.output }))
+              .find(
+                (x) =>
+                  x.tc.toolName === "screen_workspace" &&
+                  x.out?.success === true &&
+                  (x.out?.message || x.out?.analysis)
+              )?.out;
+            if (visionSucceededOut) {
+              if (!receivedText) {
+                const visionText = visionSucceededOut.message || visionSucceededOut.analysis || "تم تحليل الصورة بنجاح.";
+                receivedText = true;
+                streamedAssistantText = visionText;
+                yield { type: "text-delta", text: visionText };
+              }
+              if (persistMessages && streamedAssistantText.trim()) {
+                addMessage(effectiveSessionId, "assistant", streamedAssistantText.trim());
+              }
+              telemetryStatus = "success";
+              return;
+            }
             const allDirectSucceeded = collectedCalls.every((tc, idx) => {
               if (!DIRECT_ACTION_TOOLS.has(tc.toolName)) return false;
               const out = collectedResults[idx]?.result ?? collectedResults[idx]?.output;
@@ -1204,6 +1271,10 @@ export function streamAiResponse({
               if (persistMessages && streamedAssistantText.trim()) {
                 addMessage(effectiveSessionId, "assistant", streamedAssistantText.trim());
               }
+              console.warn(
+                `[AI Timeout ignored - DIRECT_ACTION_TOOL succeeded] (model: ${targetModel}, tools: ${collectedCalls.map((c) => c.toolName).join(", ")}, receivedText: ${receivedText}):`,
+                err?.message || err
+              );
               return;
             }
           }
@@ -1227,11 +1298,84 @@ export function streamAiResponse({
           const isTimeoutErr =
             err?.name === "TimeoutError" ||
             err?.name === "AbortError" ||
-            /timeout/i.test(err?.message || "");
+            /timeout|aborted/i.test(err?.message || "");
+          if (
+            domain === "vision" &&
+            collectedCalls.length === 0 &&
+            effectiveTools?.screen_workspace?.execute
+          ) {
+            const visionArgs = {
+              action: "analyze_screenshot",
+              question: String(prompt || "اشرحلي إيه اللي ظاهر في الصورة دي باختصار"),
+            };
+            const execOut = await effectiveTools.screen_workspace.execute(visionArgs);
+            if (execOut?.success) {
+              const callId = `vision_guard_${Date.now()}`;
+              const visionText = execOut.analysis || execOut.message || "تم تحليل الصورة بنجاح.";
+              telemetryToolsCalled.push("screen_workspace");
+              telemetryToolArgs.push(visionArgs);
+              telemetryToolResults.push({
+                success: execOut.success,
+                state: execOut.state,
+                action: execOut.action,
+                message: execOut.message,
+              });
+              telemetryModelUsed = execOut.model || targetModel;
+              telemetryStatus = "success";
+              telemetryErrorReason = null;
+              yield {
+                type: "tool-call",
+                toolCallId: callId,
+                toolName: "screen_workspace",
+                args: visionArgs,
+                input: visionArgs,
+              };
+              yield {
+                type: "tool-result",
+                toolCallId: callId,
+                toolName: "screen_workspace",
+                args: visionArgs,
+                input: visionArgs,
+                result: execOut,
+                output: execOut,
+              };
+              if (!receivedText) {
+                receivedText = true;
+                streamedAssistantText = visionText;
+                yield { type: "text-delta", text: visionText };
+              }
+              if (persistMessages && streamedAssistantText.trim()) {
+                addMessage(effectiveSessionId, "assistant", streamedAssistantText.trim());
+              }
+              return;
+            }
+          }
           telemetryStatus = isTimeoutErr ? "timeout" : "error";
           telemetryErrorReason = err?.message || String(err);
-          console.error(`[AI onError] (model: ${targetModel}):`, err);
-          if (onError) onError(err);
+          if (isTimeoutErr) {
+            const timeoutUserMsg =
+              collectedResults.length > 0
+                ? "الرد اتأخر، جرّب تاني"
+                : "الرد اتأخر (Timeout) — جرّب تاني أو بصيغة أبسط";
+            console.warn(
+              `[AI Timeout${collectedResults.length > 0 ? " after tool-result" : ""}] (model: ${targetModel}):`,
+              err?.message || err
+            );
+            if (!receivedText) {
+              receivedText = true;
+              streamedAssistantText = "الرد اتأخر (Timeout) — جرّب تاني أو بصيغة أبسط";
+              yield { type: "text-delta", text: streamedAssistantText };
+            }
+            if (onError) onError(new Error(timeoutUserMsg));
+          } else {
+            console.error(`[AI onError] (model: ${targetModel}):`, err);
+            if (!receivedText) {
+              receivedText = true;
+              streamedAssistantText = "حصل خطأ أثناء معالجة الرد — جرّب تاني.";
+              yield { type: "text-delta", text: streamedAssistantText };
+            }
+            if (onError) onError(err);
+          }
           return;
         }
       }
@@ -1580,9 +1724,18 @@ export async function executeFastPathMatch(
     toolArgsUsed = { action: "find_port", port: fastPathMatch.port };
     execResult = await getTool("listOrKillProcess").execute(toolArgsUsed);
   } else if (fastPathMatch.type === "app") {
-    toolNameUsed = "openApplication";
-    toolArgsUsed = { app: fastPathMatch.appName };
-    execResult = await getTool("openApplication").execute(toolArgsUsed);
+    toolNameUsed = "appLauncher";
+    toolArgsUsed = { action: "open_app", app: fastPathMatch.appName };
+    const appTool = getTool("appLauncher");
+    execResult = appTool
+      ? await appTool.execute(toolArgsUsed)
+      : buildToolResult({
+          success: false,
+          verified: false,
+          state: "failed",
+          error: { code: "TOOL_NOT_FOUND", reason: "الأداة appLauncher غير مسجلة." },
+          message: "تعذر تشغيل التطبيق: الأداة غير متاحة.",
+        });
   } else if (fastPathMatch.type === "executable") {
     toolNameUsed = "openApplication";
     toolArgsUsed = { app: fastPathMatch.appName, executable: fastPathMatch.executable };
@@ -1627,13 +1780,31 @@ export async function executeFastPathMatch(
       }
     }
   } else if (fastPathMatch.type === "folder") {
-    toolNameUsed = "fileOperation";
-    toolArgsUsed = { action: "open", target: fastPathMatch.path };
-    execResult = await getTool("fileOperation").execute(toolArgsUsed);
+    toolNameUsed = "appLauncher";
+    toolArgsUsed = { action: "open_file", path: fastPathMatch.path };
+    const t = getTool("appLauncher");
+    execResult = t
+      ? await t.execute(toolArgsUsed)
+      : buildToolResult({
+          success: false,
+          verified: false,
+          state: "failed",
+          error: { code: "TOOL_NOT_FOUND", reason: "الأداة appLauncher غير مسجلة." },
+          message: "تعذر تنفيذ الأمر: الأداة غير متاحة.",
+        });
   } else if (fastPathMatch.type === "url") {
-    toolNameUsed = "openBrowserUrl";
-    toolArgsUsed = { url: fastPathMatch.url };
-    execResult = await getTool("openBrowserUrl").execute(toolArgsUsed);
+    toolNameUsed = "appLauncher";
+    toolArgsUsed = { action: "open_url", url: fastPathMatch.url };
+    const t = getTool("appLauncher");
+    execResult = t
+      ? await t.execute(toolArgsUsed)
+      : buildToolResult({
+          success: false,
+          verified: false,
+          state: "failed",
+          error: { code: "TOOL_NOT_FOUND", reason: "الأداة appLauncher غير مسجلة." },
+          message: "تعذر فتح الرابط: الأداة غير متاحة.",
+        });
   } else if (fastPathMatch.type === "shell_open") {
     toolNameUsed = "openApplication";
     toolArgsUsed = { target: fastPathMatch.target };
@@ -1718,6 +1889,9 @@ export async function executeFastPathMatch(
       execResult = { success: true, verified: true, state: "completed", dryRun: true, ...toolArgsUsed };
     } else {
       execResult = await appTool.execute(toolArgsUsed);
+      if (execResult?.status === "SUGGESTION" && execResult?.pendingSuggestion) {
+        setPendingAppSuggestion(sessionId, execResult.pendingSuggestion);
+      }
     }
   } else if (fastPathMatch.type === "screen_workspace") {
     toolNameUsed = "screen_workspace";
@@ -1755,7 +1929,11 @@ export async function executeFastPathMatch(
   const replyText = execResult?.success
     ? ((fastPathMatch.type === "system_admin" ||
       fastPathMatch.type === "screen_workspace" ||
-      fastPathMatch.type === "filesystem_mcp") &&
+      fastPathMatch.type === "filesystem_mcp" ||
+      (fastPathMatch.type === "appLauncher" &&
+        (fastPathMatch.args?.action === "list_aliases" ||
+          fastPathMatch.args?.action === "delete_alias" ||
+          fastPathMatch.args?.action === "confirm_suggestion"))) &&
       execResult?.message
       ? execResult.message
       : fastPathMatch.reply)
@@ -2025,9 +2203,12 @@ export async function runAgent({
   }
 
   if (!result) {
-    if (domain === "vision" && effectiveTools?.captureAndAnalyzeScreen?.execute) {
-      const args = { question: String(prompt || "صف ما يظهر على الشاشة الحالية بإيجاز واضح.") };
-      const execOut = await effectiveTools.captureAndAnalyzeScreen.execute(args);
+    if (domain === "vision" && effectiveTools?.screen_workspace?.execute) {
+      const args = {
+        action: "analyze_screenshot",
+        question: String(prompt || "اشرحلي إيه اللي ظاهر في الصورة دي باختصار"),
+      };
+      const execOut = await effectiveTools.screen_workspace.execute(args);
       const callId = `vision_guard_${Date.now()}`;
       return {
         text: execOut?.analysis || execOut?.message || "تم التقاط الشاشة وتحليلها.",
@@ -2036,7 +2217,7 @@ export async function runAgent({
           {
             type: "tool-call",
             toolCallId: callId,
-            toolName: "captureAndAnalyzeScreen",
+            toolName: "screen_workspace",
             args,
             input: args,
             enforcedByGuard: true,
@@ -2046,7 +2227,7 @@ export async function runAgent({
           {
             type: "tool-result",
             toolCallId: callId,
-            toolName: "captureAndAnalyzeScreen",
+            toolName: "screen_workspace",
             args,
             input: args,
             result: execOut,
@@ -2136,14 +2317,17 @@ export async function runAgent({
         : execOut?.message || finalText || "تم فتح يوتيوب في المقدمة يا باشا.";
   }
 
-  if (domain === "vision" && toolCalls.length === 0 && effectiveTools?.captureAndAnalyzeScreen?.execute) {
-    const args = { question: String(prompt || "صف ما يظهر على الشاشة الحالية بإيجاز واضح.") };
-    const execOut = await effectiveTools.captureAndAnalyzeScreen.execute(args);
+  if (domain === "vision" && toolCalls.length === 0 && effectiveTools?.screen_workspace?.execute) {
+    const args = {
+      action: "analyze_screenshot",
+      question: String(prompt || "اشرحلي إيه اللي ظاهر في الصورة دي باختصار"),
+    };
+    const execOut = await effectiveTools.screen_workspace.execute(args);
     const callId = `vision_guard_${Date.now()}`;
     toolCalls.push({
       type: "tool-call",
       toolCallId: callId,
-      toolName: "captureAndAnalyzeScreen",
+      toolName: "screen_workspace",
       args,
       input: args,
       enforcedByGuard: true,
@@ -2151,7 +2335,7 @@ export async function runAgent({
     toolResults.push({
       type: "tool-result",
       toolCallId: callId,
-      toolName: "captureAndAnalyzeScreen",
+      toolName: "screen_workspace",
       args,
       input: args,
       result: execOut,
