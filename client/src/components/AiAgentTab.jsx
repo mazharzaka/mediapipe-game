@@ -55,32 +55,152 @@ function extractAfterWakeWord(rawPiece) {
   return trimmed;
 }
 
+const SPEECH_ALTERNATIVE_KEYWORDS = [
+  "ظاظا",
+  "زازا",
+  "افتح",
+  "اقفل",
+  "شغل",
+  "دور على",
+  "ابحث عن",
+  "الشاشة",
+  "الصوت",
+  "التاب",
+  "انغامي",
+  "أنغامي",
+  "باور شيل",
+  "بوست مان",
+  "اكسل",
+];
+
+function pickBestTranscript(result) {
+  if (!result || !result.length) return "";
+  const limit = Math.min(result.length, 3);
+  for (let i = 0; i < limit; i += 1) {
+    const candidate = (result[i]?.transcript || "").trim();
+    if (!candidate) continue;
+    if (SPEECH_ALTERNATIVE_KEYWORDS.some((kw) => candidate.includes(kw))) {
+      return candidate;
+    }
+  }
+  return result[0]?.transcript || "";
+}
+
+const LEARNED_CORRECTIONS_KEY = "zaza_learned_corrections";
+const MAX_LEARNED_CORRECTIONS = 60;
+
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
- * ASR Normalizer for Egyptian Arabic Web Speech API transcripts:
- * Fixes hamzas, split words ("افتح ال يوتيوب" -> "افتح اليوتيوب"), misheard platforms ("اليوتوب" -> "اليوتيوب"),
- * tech terms ("فلاش لايت" -> "flash-lite"), and fused colloquial verbs ("هاتلي" -> "هات لي").
+ * General Arabic ASR normalizer (no hardcoded word-patch lists):
+ * - Unifies Alef (أ/إ/آ -> ا), Ya (ى -> ي), Ta Marbuta (ة -> ه)
+ * - Strips diacritics, tatweel, and trailing punctuation ([.،؟!]+$)
+ * - Removes standalone filler words and 3+ consecutive word repetitions
  */
-function normalizeArabicSpeech(text) {
-  if (!text || typeof text !== "string") return "";
-  return text
+function normalizeArabicGeneral(rawText) {
+  if (!rawText || typeof rawText !== "string") return "";
+  return rawText
     .trim()
     .replace(/[\u064B-\u065F\u0640]/g, "")
     .replace(/[أإآ]/g, "ا")
-    .replace(
-      /(?:^|\s)ال\s+(يوتيوب|يوتوب|شاش[ةه]|صوت|فيديو|تاب|يمين|شمال|يسار)/gi,
-      " ال$1",
-    )
-    .replace(/\b(?:ال)?يوتوب\b/gi, "اليوتيوب")
-    .replace(/\bيوتيوب\b/gi, "اليوتيوب")
-    .replace(/\bفلاش\s*لايت\b/gi, "flash-lite")
-    .replace(/\bفي\s+اس\s+كود\b/gi, "VS Code")
-    .replace(/\bهاتلي\b/gi, "هات لي")
-    .replace(/\bافتحلي\b/gi, "افتح لي")
-    .replace(/\bشغلي\b/gi, "شغل لي")
-    .replace(/\bعلي\s+شويه\b/gi, "علي شوية")
-    .replace(/\bوطي\s+شويه\b/gi, "وطي شوية")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه")
+    .replace(/(?<=^|\s)(?:ايه|اه|امم+|مم+|هم+)(?=$|\s)/g, " ")
+    .replace(/(?<=^|\s)(\S+)(?:\s+\1){2,}(?=$|\s)/g, "$1")
     .replace(/\s+/g, " ")
+    .replace(/[.،؟!]+$/g, "")
     .trim();
+}
+
+function getLearnedCorrections() {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(LEARNED_CORRECTIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveLearnedCorrection(wrong, right) {
+  if (typeof window === "undefined") return false;
+  const cleanWrong = normalizeArabicGeneral(wrong);
+  const cleanRight = String(right || "")
+    .trim()
+    .replace(/[.،؟!]+$/g, "")
+    .trim();
+  if (!cleanWrong || !cleanRight || cleanWrong === cleanRight) return false;
+
+  const list = getLearnedCorrections();
+  const now = Date.now();
+  const existingIdx = list.findIndex((item) => item.wrong === cleanWrong);
+  if (existingIdx >= 0) {
+    list[existingIdx] = {
+      wrong: cleanWrong,
+      right: cleanRight,
+      hits: (list[existingIdx].hits || 1) + 1,
+      updatedAt: now,
+    };
+  } else {
+    list.push({ wrong: cleanWrong, right: cleanRight, hits: 1, updatedAt: now });
+  }
+
+  if (list.length > MAX_LEARNED_CORRECTIONS) {
+    list.sort((a, b) => (a.hits || 1) - (b.hits || 1) || (a.updatedAt || 0) - (b.updatedAt || 0));
+    list.splice(0, list.length - MAX_LEARNED_CORRECTIONS);
+  }
+
+  try {
+    window.localStorage.setItem(LEARNED_CORRECTIONS_KEY, JSON.stringify(list));
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function parseCorrectionCommand(rawText) {
+  const cleaned = String(rawText || "")
+    .trim()
+    .replace(/[.،؟!]+$/g, "")
+    .trim();
+  if (!cleaned) return null;
+
+  let m = cleaned.match(/^(?:قصدي|أنا قصدي|انا قصدي)\s+(.+?)\s+(?:مش|بدل)\s+(.+)$/);
+  if (m) return { right: m[1].trim(), wrong: m[2].trim() };
+
+  m = cleaned.match(/^(?:عدل|عدّل|غير|غيّر)\s+(.+?)\s+(?:لـ|ل|إلى|الى)\s+(.+)$/);
+  if (m) return { wrong: m[1].trim(), right: m[2].trim() };
+
+  m = cleaned.match(/^(?:كتبت|سمعت|فهمت)\s+(.+?)\s+غلط\s+(?:هي|هو|المفروض|صح(?:ها)?)\s+(.+)$/);
+  if (m) return { wrong: m[1].trim(), right: m[2].trim() };
+
+  return null;
+}
+
+function normalizeArabicSpeech(rawText) {
+  let normalized = normalizeArabicGeneral(rawText);
+  if (!normalized) return "";
+
+  const corrections = getLearnedCorrections();
+  if (corrections.length > 0) {
+    const sorted = [...corrections].sort(
+      (a, b) => (b.wrong?.length || 0) - (a.wrong?.length || 0),
+    );
+    for (const entry of sorted) {
+      if (!entry?.wrong || !entry?.right) continue;
+      const pattern = new RegExp(
+        `(?<=^|\\s)${escapeRegExp(entry.wrong)}(?=$|\\s)`,
+        "gi",
+      );
+      normalized = normalized.replace(pattern, entry.right);
+    }
+    normalized = normalized.replace(/\s+/g, " ").trim();
+  }
+  return normalized;
 }
 
 // 10-minute Anti-Prank Auto-Disarm timeout (600,000 ms)
@@ -126,7 +246,6 @@ export default function AiAgentTab() {
   const [audioBlocked, setAudioBlocked] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [isTranscribing, setIsTranscribing] = useState(false);
-  const [whisperSuggestion, setWhisperSuggestion] = useState("");
   const [lightboxShot, setLightboxShot] = useState(null);
   const userEditedRef = useRef(false);
 
@@ -344,13 +463,14 @@ export default function AiAgentTab() {
       rec.lang = "ar-EG";
       rec.interimResults = true;
       rec.continuous = true;
+      rec.maxAlternatives = 3;
 
       let committed = "";
       rec.onresult = (event) => {
         if (userEditedRef.current) return;
         let interim = "";
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
-          const transcript = event.results[i]?.[0]?.transcript || "";
+          const transcript = pickBestTranscript(event.results[i]);
           if (event.results[i].isFinal) {
             committed = `${committed} ${transcript}`.trim();
           } else {
@@ -396,125 +516,67 @@ export default function AiAgentTab() {
     };
   }, []);
 
-  // Manual mic: MediaRecorder -> /api/zaza/transcribe (Groq Whisper) + parallel SpeechRecognition live preview.
-  const startManualRecording = async () => {
+  // Manual mic: Web Speech API only (MediaRecorder / Groq Whisper temporarily disabled for pure Web Speech testing).
+  const startManualRecording = () => {
     if (isManualRecording || isTranscribing) return;
     userEditedRef.current = false;
-    setWhisperSuggestion("");
     setSpeechError("");
     const insecureMsg = getInsecureOriginWarning();
     if (insecureMsg) {
       setSpeechError(insecureMsg);
       return;
     }
-    if (
-      !navigator.mediaDevices?.getUserMedia ||
-      typeof MediaRecorder === "undefined"
-    ) {
-      setSpeechError("المتصفح لا يدعم تسجيل الصوت (MediaRecorder).");
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setSpeechError(
+        "المتصفح لا يدعم Web Speech API. يُرجى استخدام متصفح Google Chrome أو Edge.",
+      );
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+      if (currentAudioRef.current) {
+        currentAudioRef.current.pause();
+        currentAudioRef.current.src = "";
+        currentAudioRef.current = null;
+      }
+      isSpeakingRef.current = false;
+    } catch (_) {}
+
+    startManualSpeechPreview();
+    setManualRecordSeconds(0);
+    setIsManualRecording(true);
+    clearManualRecordTimer();
+    manualRecordTimerRef.current = setInterval(() => {
+      setManualRecordSeconds((prev) => {
+        const next = prev + 1;
+        if (next >= MAX_MANUAL_RECORD_SECONDS) {
+          clearManualRecordTimer();
+          setSpeechError(
+            "⏱️ تم إيقاف التسجيل تلقائياً عند الحد الأقصى (دقيقتان) للمراجعة.",
+          );
+          stopManualRecording("review");
+        }
+        return next;
       });
-      manualStreamRef.current = stream;
-      const mime = [
-        "audio/webm;codecs=opus",
-        "audio/webm",
-        "audio/mp4",
-        "audio/ogg",
-      ].find((m) => MediaRecorder.isTypeSupported?.(m));
-      const recorder = mime
-        ? new MediaRecorder(stream, { mimeType: mime })
-        : new MediaRecorder(stream);
-      audioChunksRef.current = [];
-      recorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data);
-      };
-      recorder.onstop = async () => {
-        const mode = manualStopModeRef.current;
-        const blob = new Blob(audioChunksRef.current, {
-          type: recorder.mimeType || mime || "audio/webm",
-        });
-        audioChunksRef.current = [];
-        mediaRecorderRef.current = null;
-        releaseManualStream();
-        setManualRecordSeconds(0);
-        if (mode === "cancel") {
-          setIsManualRecording(false);
-          return;
-        }
-        try {
-          const text = await transcribeAudioBlob(blob);
-          const fallbackLive = (inputRef.current?.value || "").trim();
-          if (!text) {
-            if (mode === "send" && fallbackLive) {
-              handleSendMessageRef.current?.(fallbackLive);
-            } else if (!fallbackLive) {
-              setSpeechError("⚠️ لم يتم التقاط كلام واضح. حاول مرة أخرى.");
-            }
-          } else if (mode === "send") {
-            handleSendMessageRef.current?.(text);
-          } else if (!userEditedRef.current) {
-            if (!fallbackLive) {
-              setInputText(text);
-            } else if (fallbackLive !== text.trim()) {
-              setWhisperSuggestion(text);
-            }
-          }
-        } catch (_) {
-          setSpeechError("⚠️ فشل تحويل الصوت لنص.");
-        } finally {
-          setIsManualRecording(false);
-        }
-      };
-      mediaRecorderRef.current = recorder;
-      recorder.start();
-      startManualLevelMeter(stream);
-      startManualSpeechPreview();
-      setManualRecordSeconds(0);
-      setIsManualRecording(true);
-      clearManualRecordTimer();
-      manualRecordTimerRef.current = setInterval(() => {
-        setManualRecordSeconds((prev) => {
-          const next = prev + 1;
-          if (next >= MAX_MANUAL_RECORD_SECONDS) {
-            clearManualRecordTimer();
-            setSpeechError(
-              "⏱️ تم إيقاف التسجيل تلقائياً عند الحد الأقصى (دقيقتان) وتفريغ النص للمراجعة.",
-            );
-            stopManualRecording("review");
-          }
-          return next;
-        });
-      }, 1000);
-    } catch (err) {
-      releaseManualStream();
-      mediaRecorderRef.current = null;
-      setManualRecordSeconds(0);
-      setIsManualRecording(false);
-      setSpeechError(`⚠️ تعذر بدء المايكروفون (${err?.name || "خطأ"}).`);
-    }
+    }, 1000);
   };
 
   const stopManualRecording = (mode = "review") => {
     manualStopModeRef.current = mode;
     clearManualRecordTimer();
-    const rec = mediaRecorderRef.current;
-    try {
-      if (rec && rec.state !== "inactive") {
-        rec.stop();
-        return;
-      }
-    } catch (_) {}
-    releaseManualStream();
+    stopManualSpeechPreview();
     setManualRecordSeconds(0);
     setIsManualRecording(false);
+    if (mode === "send") {
+      const text = (inputRef.current?.value || "").trim();
+      if (text) {
+        handleSendMessageRef.current?.(text);
+      }
+    }
   };
   const handleSendMessageRef = useRef(null);
 
@@ -732,6 +794,21 @@ export default function AiAgentTab() {
         .trim();
       if (!cleanText) return;
 
+      isSpeakingRef.current = true;
+      try {
+        manualRecognitionRef.current?.abort();
+      } catch (_) {}
+      stopManualSpeechPreview();
+
+      let speechFinished = false;
+      const finishSpeaking = () => {
+        if (speechFinished) return;
+        speechFinished = true;
+        setTimeout(() => {
+          isSpeakingRef.current = false;
+        }, 250);
+      };
+
       try {
         if (currentAudioRef.current) {
           currentAudioRef.current.pause();
@@ -742,8 +819,10 @@ export default function AiAgentTab() {
       } catch (_) {}
 
       const fallbackSpeak = () => {
-        if (typeof window === "undefined" || !("speechSynthesis" in window))
+        if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+          finishSpeaking();
           return;
+        }
         const utterance = new SpeechSynthesisUtterance(cleanText);
         utterance.lang = "ar-EG";
         utterance.pitch = 1.0;
@@ -763,6 +842,10 @@ export default function AiAgentTab() {
           try {
             window.speechSynthesis.cancel();
           } catch (_) {}
+          finishSpeaking();
+        };
+        utterance.onerror = () => {
+          finishSpeaking();
         };
         window.speechSynthesis.speak(utterance);
       };
@@ -775,6 +858,7 @@ export default function AiAgentTab() {
         audio.onended = () => {
           if (revokeUrl) URL.revokeObjectURL(revokeUrl);
           currentAudioRef.current = null;
+          finishSpeaking();
         };
         audio.onerror = () => {
           if (revokeUrl) URL.revokeObjectURL(revokeUrl);
@@ -1442,6 +1526,7 @@ export default function AiAgentTab() {
       recognition.continuous = true;
       recognition.interimResults = true;
       recognition.lang = "ar-EG";
+      recognition.maxAlternatives = 3;
 
       recognition.onstart = () => {
         setIsListening(true);
@@ -1465,7 +1550,7 @@ export default function AiAgentTab() {
           let wakeTriggeredNow = false;
 
           for (let i = event.resultIndex; i < event.results.length; i++) {
-            const rawPiece = event.results[i][0].transcript || "";
+            const rawPiece = pickBestTranscript(event.results[i]);
             const isFinal = event.results[i].isFinal;
             rawMonitorSnippet += rawPiece + " ";
 
@@ -1629,7 +1714,7 @@ export default function AiAgentTab() {
         let newlyFinalized = "";
 
         for (let i = event.resultIndex; i < event.results.length; i++) {
-          const transcriptPiece = event.results[i][0].transcript;
+          const transcriptPiece = pickBestTranscript(event.results[i]);
           if (event.results[i].isFinal) {
             newlyFinalized += transcriptPiece + " ";
           } else {
@@ -1881,7 +1966,12 @@ export default function AiAgentTab() {
       return;
     }
 
-    // Turn ON ZAZA Lounge Mode: enable echoCancellation + noiseSuppression, abort previous, start night session
+    // Turn ON ZAZA Lounge Mode: cancel any active speech, enable echoCancellation + noiseSuppression, abort previous, start night session
+    try {
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch (_) {}
     finalTranscriptRef.current = "";
     latestInterimRef.current = "";
     setLiveHeardText("");
@@ -1997,7 +2087,6 @@ export default function AiAgentTab() {
       latestInterimRef.current = "";
     } else {
       userEditedRef.current = false;
-      setWhisperSuggestion("");
       finalTranscriptRef.current = "";
       latestInterimRef.current = "";
       setInputText("");
@@ -2065,9 +2154,27 @@ export default function AiAgentTab() {
       return;
     }
 
+    const correction = parseCorrectionCommand(strippedPrompt || rawPrompt);
+    if (correction) {
+      const saved = saveLearnedCorrection(correction.wrong, correction.right);
+      const reply = saved
+        ? `تمام، حفظت إن ${correction.wrong} هي ${correction.right}`
+        : "مقدرتش أحفظ التصحيح، اتأكد إن الكلمتين مختلفين وواضحين.";
+      setMessages((prev) => [
+        ...prev,
+        { role: "user", content: rawPrompt, tools: [] },
+        { role: "assistant", content: reply, tools: [] },
+      ]);
+      setInputText("");
+      userEditedRef.current = false;
+      if (inputRef.current) {
+        inputRef.current.style.height = "42px";
+      }
+      return;
+    }
+
     const prompt = normalizeArabicSpeech(strippedPrompt || rawPrompt);
     if (!prompt || isStreaming) return;
-    setWhisperSuggestion("");
     userEditedRef.current = false;
 
     const now = Date.now();
@@ -2919,42 +3026,6 @@ export default function AiAgentTab() {
             </span>
           </button>
         </form>
-
-        {/* Optional Groq Whisper Suggestion Chip */}
-        {whisperSuggestion && (
-          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-zinc-950 border border-teal-700/70 text-xs text-zinc-200">
-            <span className="truncate">
-              اقتراح أدق: &ldquo;{whisperSuggestion}&rdquo;
-            </span>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setInputText(whisperSuggestion);
-                  setWhisperSuggestion("");
-                  if (inputRef.current) {
-                    inputRef.current.focus();
-                    syncTextareaHeight(inputRef.current);
-                  }
-                }}
-                className="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-500 text-white font-bold transition-colors"
-              >
-                تطبيق
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setWhisperSuggestion("");
-                  userEditedRef.current = false;
-                }}
-                className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold transition-colors"
-                aria-label="إخفاء الاقتراح"
-              >
-                ×
-              </button>
-            </div>
-          </div>
-        )}
       </footer>
 
       {/* Screenshot Lightbox Modal */}
